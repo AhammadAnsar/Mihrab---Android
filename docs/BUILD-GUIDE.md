@@ -8,12 +8,12 @@
 | **Android Gradle Plugin** | 9.1.1 | Uses AGP built-in Kotlin support |
 | **Kotlin Compose Plugin** | 2.4.21 | Compatible with Compose BOM `2026.06.01` |
 | **KSP** | 2.3.14 | Compiles Room `2.7.0` DAOs & exports `app/schemas/.../2.json` |
-| **Android SDK** | `compileSdk = 37`, `targetSdk = 37`, `minSdk = 24` | Install `platforms;android-37` and `build-tools;37.0.0` |
+| **Android SDK** | `compileSdk = 36`, `targetSdk = 36`, `minSdk = 24` | Install `platforms;android-36` and `build-tools;36.0.0` (matches AGP 9.1.1 default build-tools) |
 
 ## 2. Android Studio Setup (Fresh GitHub Clone)
 1. Clone the repository and open the root folder in **Android Studio** (compatible with AGP 9.1.1).
 2. In **Settings → Build, Execution, Deployment → Build Tools → Gradle**, confirm **Gradle JDK** is set to **JDK 21**.
-3. In **SDK Manager**, confirm **Android SDK Platform 37** and **Android SDK Build-Tools 37.0.0** are installed.
+3. In **SDK Manager**, confirm **Android SDK Platform 36** and **Android SDK Build-Tools 36.0.0** are installed.
 4. Click **Sync Project with Gradle Files**. No `local.properties` edits, API keys, or `google-services.json` files are needed.
 5. Run the `app` configuration or build via terminal:
    - Linux/macOS: `./gradlew :app:assembleDebug`
@@ -57,7 +57,7 @@ export KEY_PASSWORD='your-key-password'
 Workflow path: `.github/workflows/android-ci.yml`.
 Runs on pushes/PRs to `main`, `master`, `develop`:
 1. Validates `gradle-wrapper.jar` (`gradle/actions/wrapper-validation@v4`).
-2. Installs Temurin JDK 21 and Android SDK 37.
+2. Installs Temurin JDK 21 and Android SDK 36 (`platform-tools`, `platforms;android-36`, `build-tools;36.0.0`).
 3. Builds `app-debug.apk` (zero secrets required).
 4. Compiles `androidTest` sources (`:app:compileDebugAndroidTestKotlin`).
 5. Executes all JVM & Robolectric unit tests (`:app:testDebugUnitTest`).

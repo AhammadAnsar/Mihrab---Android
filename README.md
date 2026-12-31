@@ -12,10 +12,10 @@
   - Unified Person Directory, Committee Terms & Meetings, Staff Roster & Atomic Payroll (`PENDING → APPROVED → PAID`), Locally Approved Prayer Schedule & Notices, Sanitized Fullscreen Offline Digital Display Studio & Board (`TV মোড`), Assets/Waqf/Library Register, and Privacy-Minimized Welfare/Zakat Cases.
 - **Printable Evidence & Encrypted Backup:**
   - Multi-page A4 Statement PDF & A5 Receipt Voucher PDF with bundled Bengali font shaping (`StaticLayout` + `PdfDocument`), RFC-4180 CSV with formula-injection neutralization, and AES-256-GCM authenticated `.mihrab-backup` export/guarded restore via SAF.
-- **Android API 24–37 Compatibility:** Native `SecretKeyFactory("PBKDF2WithHmacSHA256")` on API 26+ with a verified bit-for-bit RFC 2898 / RFC 8018 `HmacSHA256` fallback on Android 7.0–7.1 (API 24–25).
+- **Android API 24–36 Compatibility:** Native `SecretKeyFactory("PBKDF2WithHmacSHA256")` on API 26+ with a verified bit-for-bit RFC 2898 / RFC 8018 `HmacSHA256` fallback on Android 7.0–7.1 (API 24–25).
 
 ## Quick Start (Linux, macOS, Windows)
-Prerequisites: **JDK 21** and **Android SDK Platform 37** (`platforms;android-37`, `build-tools;37.0.0`). No signing secrets or `.env` files are required for debug builds.
+Prerequisites: **JDK 21** and **Android SDK Platform 36** (`platforms;android-36`, `build-tools;36.0.0`). No signing secrets or `.env` files are required for debug builds.
 
 ```bash
 # Linux / macOS

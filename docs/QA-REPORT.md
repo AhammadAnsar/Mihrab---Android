@@ -2,7 +2,7 @@
 
 **Application:** Mihrab (`com.aistudio.mihrab.mhqbtr`)  
 **Verification Date:** 2026-12-31  
-**Build Environment:** Linux Cloud Build Container (JDK 21.0.13.1 Temurin, Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21, KSP 2.3.14, `compileSdk = 37`, `targetSdk = 37`, `minSdk = 24`)
+**Build Environment:** Linux Cloud Build Container (JDK 21.0.13.1 Temurin, Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21, KSP 2.3.14, `compileSdk = 36`, `targetSdk = 36`, `minSdk = 24`, Build-Tools `36.0.0`)
 
 ---
 
@@ -18,7 +18,7 @@
 | Room Schema Export | `app/schemas/.../MihrabDatabase/2.json` | Exported 99 KB v2 schema covering all 29 tables | **PASS** |
 | Unit & Robolectric Tests | `./gradlew :app:testDebugUnitTest --stacktrace` | **29 tests run, 29 passed, 0 failed, 0 skipped, 0 errors** | **PASS** |
 | Instrumented Test Compilation | `./gradlew :app:compileDebugAndroidTestKotlin` | Compiles cleanly with Compose + Room + Crypto assertions | **PASS** |
-| Android Lint Static Analysis | `./gradlew :app:lintDebug --stacktrace` | **0 Fatal, 0 Error, 24 Warning** (down from 60; 0 code/manifest/resource warnings) | **PASS** |
+| Android Lint Static Analysis | `./gradlew :app:lintDebug --stacktrace` | **0 Fatal, 0 Error, 25 Warning** (down from 60; 0 code/manifest/resource warnings) | **PASS** |
 | Physical Device / Emulator `adb install` | `adb devices -l`, `:app:installDebug` | No Android emulator or ADB runtime exists in the cloud build container | **BLOCKED** |
 | On-Device Instrumented Execution | `./gradlew :app:connectedDebugAndroidTest` | Requires connected physical device or local AVD | **NOT TESTED** |
 | Signed Production Release APK | `./gradlew :app:assembleRelease` | Requires authorized production `my-upload-key.jks` + `STORE_PASSWORD` + `KEY_PASSWORD` | **BLOCKED** |
@@ -49,14 +49,15 @@
 
 ---
 
-## 4. Android Lint Breakdown (`60 → 24` Warnings, `0` Errors)
+## 4. Android Lint Breakdown (`60 → 25` Warnings, `0` Errors)
 - **Resolved (36 warnings eliminated):**
   - `RedundantLabel` x1 (`AndroidManifest.xml`)
   - `UseKtx` x1 (`ReportExporter.kt` now uses `Canvas.withTranslation`)
   - `ModifierParameter` x7 (`MihrabPrimitives.kt`)
   - `UnusedResources` x12 (`colors.xml`, `strings.xml`)
   - `GradleDependency` / `NewerVersionAvailable` x15 (removed unused third-party catalog entries)
-- **Remaining 24 non-blocking warnings (documented intentionally):**
+- **Remaining 25 non-blocking warnings (documented intentionally):**
+  - `OldTargetApi` x1 — intentional stable `targetSdk = 36` alignment so GitHub Actions CI, Android Studio, and Google AI Studio all resolve published `platforms;android-36` + `build-tools;36.0.0`.
   - `GradleDependency` x12, `NewerVersionAvailable` x5, `AndroidGradlePluginVersion` x2 — pinned to the tested, mutually compatible AGP 9.1.1 / Kotlin 2.4.21 / Room 2.7.0 / Compose BOM 2026.06.01 toolchain.
   - `IconLauncherShape` x5 — legacy API 24–25 square PNG fallbacks (`mipmap-*/ic_launcher.png`); Android 8+ (API 26+) renders the adaptive & monochrome vectors in `mipmap-anydpi-v26/`.
 
