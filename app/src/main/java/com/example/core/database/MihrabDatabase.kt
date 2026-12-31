@@ -41,7 +41,7 @@ import org.json.JSONObject
         DisplaySettingsEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class MihrabDatabase : RoomDatabase() {
     abstract fun mosqueDao(): MosqueDao

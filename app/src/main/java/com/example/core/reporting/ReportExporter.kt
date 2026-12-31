@@ -10,6 +10,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.withTranslation
 import com.example.R
 import com.example.core.database.*
 import com.example.core.designsystem.journalKindLabel
@@ -142,10 +143,9 @@ class ReportExporter(
     }
 
     private fun drawStaticLayout(canvas: Canvas, layout: StaticLayout, x: Float, y: Float) {
-        canvas.save()
-        canvas.translate(x, y)
-        layout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(x, y) {
+            layout.draw(this)
+        }
     }
 
     fun exportStatementPdf(

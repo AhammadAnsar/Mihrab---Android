@@ -10,7 +10,7 @@ import com.example.core.AppContainer
 import com.example.feature.MihrabViewModel
 
 class MainActivity : ComponentActivity() {
-    private val appContainer by lazy { AppContainer(applicationContext) }
+    private val appContainer by lazy { AppContainer.getInstance(applicationContext) }
     private lateinit var viewModel: MihrabViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {

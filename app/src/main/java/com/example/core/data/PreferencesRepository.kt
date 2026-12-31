@@ -5,13 +5,16 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.model.AppLanguage
 import com.example.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.mihrabPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "mihrab_ui_prefs")
 
@@ -42,18 +45,26 @@ class PreferencesRepository(private val context: Context) {
         val LAST_BACKUP_FILE = stringPreferencesKey("last_backup_file_name")
     }
 
-    val preferences: Flow<UiPreferences> = context.mihrabPrefsDataStore.data.map { prefs ->
-        UiPreferences(
-            language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
-            useBanglaDigits = prefs[Keys.BANGLA_DIGITS] ?: true,
-            easyMode = prefs[Keys.EASY_MODE] ?: false,
-            themeMode = ThemeMode.fromCode(prefs[Keys.THEME_MODE]),
-            lastLocalCommitMillis = prefs[Keys.LAST_LOCAL_COMMIT] ?: 0L,
-            lastExportedBackupMillis = prefs[Keys.LAST_EXPORTED_BACKUP] ?: 0L,
-            lastVerifiedBackupMillis = prefs[Keys.LAST_VERIFIED_BACKUP] ?: 0L,
-            lastBackupFileName = prefs[Keys.LAST_BACKUP_FILE] ?: ""
-        )
-    }
+    val preferences: Flow<UiPreferences> = context.mihrabPrefsDataStore.data
+        .catch { cause ->
+            if (cause is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw cause
+            }
+        }
+        .map { prefs ->
+            UiPreferences(
+                language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
+                useBanglaDigits = prefs[Keys.BANGLA_DIGITS] ?: true,
+                easyMode = prefs[Keys.EASY_MODE] ?: false,
+                themeMode = ThemeMode.fromCode(prefs[Keys.THEME_MODE]),
+                lastLocalCommitMillis = prefs[Keys.LAST_LOCAL_COMMIT] ?: 0L,
+                lastExportedBackupMillis = prefs[Keys.LAST_EXPORTED_BACKUP] ?: 0L,
+                lastVerifiedBackupMillis = prefs[Keys.LAST_VERIFIED_BACKUP] ?: 0L,
+                lastBackupFileName = prefs[Keys.LAST_BACKUP_FILE] ?: ""
+            )
+        }
 
     suspend fun setLanguage(language: AppLanguage) {
         context.mihrabPrefsDataStore.edit { it[Keys.LANGUAGE] = language.code }

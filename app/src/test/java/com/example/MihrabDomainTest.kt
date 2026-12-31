@@ -59,6 +59,51 @@ class MihrabDomainTest {
     }
 
     @Test
+    fun passwordHasher_api24HmacSha256Fallback_matchesRfcVectorsAndJdkSecretKeyFactory() {
+        // Known PBKDF2-HMAC-SHA256 test vectors (draft-josefsson-pbkdf2-test-vectors)
+        val v1 = PasswordHasher.deriveKeyWithHmacSha256(
+            password = "password".toCharArray(),
+            salt = "salt".toByteArray(Charsets.UTF_8),
+            iterations = 1,
+            keyLengthBits = 256
+        )
+        assertEquals(
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+            with(PasswordHasher) { v1.toHex() }
+        )
+
+        val v2 = PasswordHasher.deriveKeyWithHmacSha256(
+            password = "password".toCharArray(),
+            salt = "salt".toByteArray(Charsets.UTF_8),
+            iterations = 2,
+            keyLengthBits = 256
+        )
+        assertEquals(
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43",
+            with(PasswordHasher) { v2.toHex() }
+        )
+
+        val v4096 = PasswordHasher.deriveKeyWithHmacSha256(
+            password = "password".toCharArray(),
+            salt = "salt".toByteArray(Charsets.UTF_8),
+            iterations = 4096,
+            keyLengthBits = 256
+        )
+        assertEquals(
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a",
+            with(PasswordHasher) { v4096.toHex() }
+        )
+
+        // Bit-for-bit parity with JDK SecretKeyFactory("PBKDF2WithHmacSHA256") for ASCII & Bangla passwords
+        val salt = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+        for (pw in listOf("MosquePass#26", "মসজিদ-পাসওয়ার্ড-২০২৬", "A!@#\$%^&*()_+-=")) {
+            val viaJdk = PasswordHasher.deriveAesKeyBytes(pw.toCharArray(), salt, iterations = 10_000)
+            val viaApi24Fallback = PasswordHasher.deriveKeyWithHmacSha256(pw.toCharArray(), salt, iterations = 10_000)
+            assertArrayEquals("Parity mismatch for password: $pw", viaJdk, viaApi24Fallback)
+        }
+    }
+
+    @Test
     fun rbac_defaultDenyMatrix_enforcesSplitReportPermissions_p0_01() {
         // Imam cannot view private finance or export any finance reports
         assertFalse(RolePermissions.hasPermission(RoleCode.IMAM_KHATIB, Permission.VIEW_FINANCE_DETAIL))

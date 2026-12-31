@@ -46,4 +46,15 @@ class AppContainer(context: Context) {
     val reportService: ReportService by lazy {
         ReportService(database, sessionManager, reportExporter, clock)
     }
+
+    companion object {
+        @Volatile
+        private var instance: AppContainer? = null
+
+        fun getInstance(context: Context): AppContainer {
+            return instance ?: synchronized(this) {
+                instance ?: AppContainer(context.applicationContext).also { instance = it }
+            }
+        }
+    }
 }

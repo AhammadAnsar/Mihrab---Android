@@ -15,6 +15,7 @@ import com.example.core.model.*
 import com.example.core.reporting.ReportSnapshot
 import com.example.core.reporting.ReportType
 import com.example.core.security.ActiveSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -22,13 +23,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 data class AppBootstrapState(
     val loading: Boolean = true,
     val initialized: Boolean = false,
     val mosques: List<MosqueEntity> = emptyList(),
     val activeUsersForLock: List<LockUserItem> = emptyList(),
-    val selectedMosqueForLock: MosqueEntity? = null
+    val selectedMosqueForLock: MosqueEntity? = null,
+    val errorMessage: String? = null
 )
 
 data class FinanceDashboardSnapshot(
@@ -91,26 +94,52 @@ class MihrabViewModel(
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    private val activeActions = AtomicInteger(0)
+
+    private val _bootstrapRetryTrigger = MutableStateFlow(0)
 
     @Volatile
     private var lastBackgroundedMillis: Long = 0L
 
+    fun retryBootstrap() {
+        _bootstrapRetryTrigger.value = _bootstrapRetryTrigger.value + 1
+    }
+
     // Bootstrap state using minimal LockUserItem DTO (P1-09: zero passwordSalt/passwordHash in UI state)
-    val bootstrap: StateFlow<AppBootstrapState> = container.database.mosqueDao().observeMosques()
-        .flatMapLatest { mosques ->
-            val first = mosques.firstOrNull()
-            if (first == null) {
-                flowOf(AppBootstrapState(loading = false, initialized = false))
-            } else {
-                container.database.userDao().observeLockUsers(first.id).map { users ->
+    // Explicitly exposes loading, success, and recoverable error states so startup never stalls indefinitely.
+    val bootstrap: StateFlow<AppBootstrapState> = _bootstrapRetryTrigger
+        .flatMapLatest {
+            flow {
+                emit(AppBootstrapState(loading = true))
+                emitAll(
+                    container.database.mosqueDao().observeMosques()
+                        .flatMapLatest { mosques ->
+                            val first = mosques.firstOrNull()
+                            if (first == null) {
+                                flowOf(AppBootstrapState(loading = false, initialized = false))
+                            } else {
+                                container.database.userDao().observeLockUsers(first.id).map { users ->
+                                    AppBootstrapState(
+                                        loading = false,
+                                        initialized = true,
+                                        mosques = mosques,
+                                        activeUsersForLock = users,
+                                        selectedMosqueForLock = first
+                                    )
+                                }
+                            }
+                        }
+                )
+            }.catch { cause ->
+                if (cause is CancellationException) throw cause
+                val detail = cause.localizedMessage?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+                emit(
                     AppBootstrapState(
                         loading = false,
-                        initialized = true,
-                        mosques = mosques,
-                        activeUsersForLock = users,
-                        selectedMosqueForLock = first
+                        initialized = false,
+                        errorMessage = "ডাটাবেস চালু করতে সমস্যা হয়েছে ($detail)। অনুগ্রহ করে আবার চেষ্টা করুন।"
                     )
-                }
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppBootstrapState(loading = true))
@@ -407,21 +436,29 @@ class MihrabViewModel(
     // --- Auth & Setup ---
     fun setupNewMosque(cmd: NewMosqueSetupCommand, onResult: (DomainResult<ActiveSession>) -> Unit) {
         runAction {
-            val res = withContext(Dispatchers.IO) { container.authAndSetup.setupNewMosque(cmd) }
+            val res = withContext(Dispatchers.IO) { safeCall { container.authAndSetup.setupNewMosque(cmd) } }
             onResult(res)
         }
     }
 
     fun login(mosqueId: String, username: String, password: String, onResult: (DomainResult<ActiveSession>) -> Unit) {
         runAction {
-            val res = withContext(Dispatchers.IO) { container.authAndSetup.authenticate(mosqueId, username, password) }
+            val res = withContext(Dispatchers.IO) { safeCall { container.authAndSetup.authenticate(mosqueId, username, password) } }
             onResult(res)
         }
     }
 
     fun verifyCurrentUserPassword(password: String, onResult: (Boolean) -> Unit) {
         runAction {
-            val ok = withContext(Dispatchers.IO) { container.authAndSetup.verifyCurrentUserPassword(password) }
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    container.authAndSetup.verifyCurrentUserPassword(password)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            }
             onResult(ok)
         }
     }
@@ -991,11 +1028,11 @@ class MihrabViewModel(
 
     private fun runAction(block: suspend () -> Unit) {
         viewModelScope.launch {
-            _busy.value = true
+            _busy.value = activeActions.incrementAndGet() > 0
             try {
                 block()
             } finally {
-                _busy.value = false
+                _busy.value = activeActions.decrementAndGet().coerceAtLeast(0) > 0
             }
         }
     }
@@ -1003,6 +1040,8 @@ class MihrabViewModel(
     private inline fun <T> safeCall(block: () -> DomainResult<T>): DomainResult<T> {
         return try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SecurityException) {
             DomainResult.Failure("এই কাজটি করার অনুমতি আপনার রোলে নেই", e.message ?: "Permission denied", "UNAUTHORIZED")
         } catch (e: Exception) {

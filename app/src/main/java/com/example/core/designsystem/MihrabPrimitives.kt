@@ -42,11 +42,11 @@ import com.example.ui.theme.LocalUseBanglaDigits
  */
 @Composable
 fun MihrabArchMark(
-    modifier: Modifier = Modifier.size(30.dp),
+    modifier: Modifier = Modifier,
     archColor: Color = MaterialTheme.colorScheme.primary,
     accentColor: Color = LocalMihrabSemantics.current.brassAccent
 ) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.defaultMinSize(minWidth = 30.dp, minHeight = 30.dp)) {
         val w = size.width
         val h = size.height
         val outerStroke = (w * 0.08f).coerceAtLeast(2f)
@@ -183,9 +183,9 @@ fun MihrabSubTopBar(
 @Composable
 fun SectionHeading(
     title: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onAction: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -216,8 +216,8 @@ fun StatusPill(
     text: String,
     containerColor: Color,
     contentColor: Color,
-    icon: ImageVector? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
 ) {
     Surface(
         modifier = modifier,
@@ -276,10 +276,10 @@ fun AmountInputField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
+    modifier: Modifier = Modifier,
     currencyCode: String = "BDT",
     isError: Boolean = false,
-    supportingText: String? = null,
-    modifier: Modifier = Modifier
+    supportingText: String? = null
 ) {
     val symbol = MoneyMath.currencySymbol(currencyCode)
     OutlinedTextField(
@@ -432,9 +432,9 @@ fun EmptyStateCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onAction: (() -> Unit)? = null
 ) {
     SanctuaryCard(
         modifier = modifier,
@@ -479,11 +479,11 @@ fun EmptyStateCard(
 fun PrimaryActionButton(
     text: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
     icon: ImageVector? = null,
-    testTag: String = "primary_action_button",
-    modifier: Modifier = Modifier
+    testTag: String = "primary_action_button"
 ) {
     Button(
         onClick = onClick,
@@ -532,8 +532,8 @@ fun InlineErrorBanner(message: String?, modifier: Modifier = Modifier) {
 
 @Composable
 fun CenteredResponsiveContainer(
-    maxWidth: Dp = 720.dp,
     modifier: Modifier = Modifier,
+    maxWidth: Dp = 720.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(

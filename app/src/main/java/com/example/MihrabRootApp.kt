@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.database.JournalEntryEntity
+import com.example.core.designsystem.MihrabArchMark
+import com.example.core.designsystem.PrimaryActionButton
+import com.example.core.designsystem.SanctuaryCard
 import com.example.core.designsystem.tr
 import com.example.core.model.JournalKind
 import com.example.core.model.ModuleKey
@@ -62,9 +65,34 @@ fun MihrabRootApp(vm: MihrabViewModel) {
         themeMode = prefs.themeMode
     ) {
         when {
+            bootstrap.errorMessage != null -> {
+                BootstrapErrorScreen(
+                    message = bootstrap.errorMessage!!,
+                    onRetry = { vm.retryBootstrap() }
+                )
+            }
             bootstrap.loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        MihrabArchMark(modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(16.dp))
+                        CircularProgressIndicator(modifier = Modifier.testTag("bootstrap_loading_indicator"))
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = tr("মিহরাব প্রস্তুত হচ্ছে…", "Preparing Mihrab…", "جاري تجهيز محراب…"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             !bootstrap.initialized -> {
@@ -79,10 +107,71 @@ fun MihrabRootApp(vm: MihrabViewModel) {
                         vm = vm,
                         busy = busy
                     )
+                } else {
+                    BootstrapErrorScreen(
+                        message = tr(
+                            "মসজিদের তথ্য লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।",
+                            "Unable to load mosque profile. Please retry.",
+                            "تعذر تحميل بيانات المسجد. يرجى المحاولة مرة أخرى."
+                        ),
+                        onRetry = { vm.retryBootstrap() }
+                    )
                 }
             }
             else -> {
                 AuthenticatedMihrabShell(vm = vm)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BootstrapErrorScreen(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            SanctuaryCard(
+                modifier = Modifier.widthIn(max = 460.dp),
+                contentPadding = PaddingValues(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = tr("অ্যাপ চালু করতে সমস্যা হয়েছে", "Startup Issue", "مشكلة في بدء التشغيل"),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    PrimaryActionButton(
+                        text = tr("আবার চেষ্টা করুন", "Retry", "إعادة المحاولة"),
+                        onClick = onRetry,
+                        testTag = "bootstrap_error_retry_button"
+                    )
+                }
             }
         }
     }
