@@ -1,0 +1,400 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.designsystem.tr
+import com.example.core.model.JournalKind
+import com.example.core.model.Permission
+import com.example.feature.MihrabViewModel
+import com.example.feature.accounts.*
+import com.example.feature.governance.CommitteeScreen
+import com.example.feature.governance.StaffPayrollScreen
+import com.example.feature.home.HomeScreen
+import com.example.feature.onboarding.FirstRunSetupScreen
+import com.example.feature.onboarding.LockScreen
+import com.example.feature.operations.AssetsWaqfScreen
+import com.example.feature.operations.WelfareScreen
+import com.example.feature.people.PeopleScreen
+import com.example.feature.settings.*
+import com.example.feature.worship.MosqueDisplayBoardScreen
+import com.example.feature.worship.WorshipScheduleScreen
+import com.example.ui.theme.MihrabTheme
+import java.io.File
+
+private enum class MainTab { TODAY, SECOND_TAB, MEMBERS, MORE }
+
+private sealed class OverlayRoute {
+    data class TxEditor(val kind: String) : OverlayRoute()
+    data object CashboxEditor : OverlayRoute()
+    data class ContributionEditor(val personId: String? = null) : OverlayRoute()
+    data class MoreSub(val dest: MoreDestination) : OverlayRoute()
+}
+
+@Composable
+fun MihrabRootApp(vm: MihrabViewModel) {
+    val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val bootstrap by vm.bootstrap.collectAsStateWithLifecycle()
+    val session by vm.session.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+
+    MihrabTheme(
+        language = prefs.language,
+        useBanglaDigits = prefs.useBanglaDigits,
+        easyMode = prefs.easyMode,
+        themeMode = prefs.themeMode
+    ) {
+        when {
+            bootstrap.loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            !bootstrap.initialized -> {
+                FirstRunSetupScreen(vm = vm, busy = busy)
+            }
+            session == null -> {
+                val mosque = bootstrap.selectedMosqueForLock
+                if (mosque != null) {
+                    LockScreen(
+                        mosque = mosque,
+                        activeUsers = bootstrap.activeUsersForLock,
+                        vm = vm,
+                        busy = busy
+                    )
+                }
+            }
+            else -> {
+                AuthenticatedMihrabShell(vm = vm)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
+    val context = LocalContext.current
+    val session by vm.session.collectAsStateWithLifecycle()
+    val actor = session ?: return
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(vm) {
+        vm.snackbarMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.TODAY) }
+    var accountsInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var overlayRoute by remember { mutableStateOf<OverlayRoute?>(null) }
+
+    // Clear incompatible sub-routes when active user/role changes
+    LaunchedEffect(actor.userId) {
+        overlayRoute = null
+        currentTab = MainTab.TODAY
+    }
+
+    val hasFinanceAccess = actor.has(Permission.VIEW_FINANCE_AGGREGATE)
+    val canAddAny = actor.has(Permission.DRAFT_FINANCE) || actor.has(Permission.COUNT_CASHBOX) || actor.has(Permission.MANAGE_CONTRIBUTIONS)
+
+    fun shareFile(file: File, mimeType: String) {
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, file.name))
+        } catch (e: Exception) {
+            vm.postMessage("ফাইল শেয়ার ব্যর্থ: ${e.message ?: ""}")
+        }
+    }
+
+    // Full-screen overlay routes (editors, sub-modules, TV display)
+    when (val route = overlayRoute) {
+        is OverlayRoute.TxEditor -> {
+            TransactionEditorScreen(
+                kind = route.kind,
+                vm = vm,
+                onBack = { overlayRoute = null },
+                onSaved = { overlayRoute = null }
+            )
+            return
+        }
+        is OverlayRoute.CashboxEditor -> {
+            CashboxCounterScreen(
+                vm = vm,
+                onBack = { overlayRoute = null },
+                onSaved = { overlayRoute = null }
+            )
+            return
+        }
+        is OverlayRoute.ContributionEditor -> {
+            ContributionCollectorScreen(
+                vm = vm,
+                initialPersonId = route.personId,
+                onBack = { overlayRoute = null },
+                onSaved = { overlayRoute = null }
+            )
+            return
+        }
+        is OverlayRoute.MoreSub -> {
+            when (route.dest) {
+                MoreDestination.COMMITTEE -> CommitteeScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.STAFF_PAYROLL -> StaffPayrollScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.WORSHIP -> WorshipScheduleScreen(
+                    vm = vm,
+                    onBack = { overlayRoute = null },
+                    onOpenDisplayBoard = { overlayRoute = OverlayRoute.MoreSub(MoreDestination.DISPLAY_BOARD) }
+                )
+                MoreDestination.DISPLAY_BOARD -> MosqueDisplayBoardScreen(vm = vm, onExit = { overlayRoute = null })
+                MoreDestination.ASSETS_WAQF -> AssetsWaqfScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.WELFARE -> WelfareScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.BACKUP -> BackupAndRestoreScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.SETTINGS_USERS -> SettingsAndUsersScreen(vm = vm, onBack = { overlayRoute = null })
+                MoreDestination.AUDIT_LOG -> AuditLogScreen(vm = vm, onBack = { overlayRoute = null })
+            }
+            return
+        }
+        null -> Unit
+    }
+
+    val secondTabLabel = if (hasFinanceAccess) tr("হিসাব", "Accounts", "الحسابات") else tr("সময়সূচি", "Schedule", "المواقيت")
+    val secondTabIcon = if (hasFinanceAccess) Icons.Outlined.AccountBalanceWallet else Icons.Outlined.Schedule
+    val secondTabIconSelected = if (hasFinanceAccess) Icons.Filled.AccountBalanceWallet else Icons.Filled.Schedule
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 600.dp
+
+        if (isWideScreen) {
+            // Tablet / Foldable NavigationRail layout
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        header = {
+                            if (canAddAny) {
+                                FloatingActionButton(
+                                    onClick = { showAddSheet = true },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.testTag("nav_add_button")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = tr("যোগ করুন", "Add"))
+                                }
+                            }
+                        }
+                    ) {
+                        NavigationRailItem(
+                            selected = currentTab == MainTab.TODAY,
+                            onClick = { currentTab = MainTab.TODAY },
+                            icon = { Icon(if (currentTab == MainTab.TODAY) Icons.Filled.Home else Icons.Outlined.Home, contentDescription = null) },
+                            label = { Text(tr("আজ", "Today", "اليوم")) }
+                        )
+                        NavigationRailItem(
+                            selected = currentTab == MainTab.SECOND_TAB,
+                            onClick = { currentTab = MainTab.SECOND_TAB },
+                            icon = { Icon(if (currentTab == MainTab.SECOND_TAB) secondTabIconSelected else secondTabIcon, contentDescription = null) },
+                            label = { Text(secondTabLabel) }
+                        )
+                        NavigationRailItem(
+                            selected = currentTab == MainTab.MEMBERS,
+                            onClick = { currentTab = MainTab.MEMBERS },
+                            icon = { Icon(if (currentTab == MainTab.MEMBERS) Icons.Filled.People else Icons.Outlined.People, contentDescription = null) },
+                            label = { Text(tr("সদস্য", "Members", "الأعضاء")) }
+                        )
+                        NavigationRailItem(
+                            selected = currentTab == MainTab.MORE,
+                            onClick = { currentTab = MainTab.MORE },
+                            icon = { Icon(if (currentTab == MainTab.MORE) Icons.Filled.GridView else Icons.Outlined.GridView, contentDescription = null) },
+                            label = { Text(tr("আরও", "More", "المزيد")) }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        MainTabContent(
+                            tab = currentTab,
+                            hasFinanceAccess = hasFinanceAccess,
+                            accountsInitialTab = accountsInitialTab,
+                            vm = vm,
+                            onOpenAccountsTab = { idx -> accountsInitialTab = idx; currentTab = MainTab.SECOND_TAB },
+                            onOpenOverlay = { overlayRoute = it },
+                            onOpenAddSheet = { showAddSheet = true },
+                            onShareFile = ::shareFile
+                        )
+                    }
+                }
+            }
+        } else {
+            // Mobile 5-position Bottom NavigationBar: আজ | হিসাব | + যোগ করুন | সদস্য | আরও
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp
+                    ) {
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.TODAY,
+                            onClick = { currentTab = MainTab.TODAY },
+                            icon = { Icon(if (currentTab == MainTab.TODAY) Icons.Filled.Home else Icons.Outlined.Home, contentDescription = null) },
+                            label = { Text(tr("আজ", "Today", "اليوم"), maxLines = 1) },
+                            modifier = Modifier.testTag("nav_tab_today")
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.SECOND_TAB,
+                            onClick = { currentTab = MainTab.SECOND_TAB },
+                            icon = { Icon(if (currentTab == MainTab.SECOND_TAB) secondTabIconSelected else secondTabIcon, contentDescription = null) },
+                            label = { Text(secondTabLabel, maxLines = 1) },
+                            modifier = Modifier.testTag("nav_tab_accounts")
+                        )
+                        // Center + Primary Action (opens Add Sheet, NEVER a tab route!)
+                        if (canAddAny) {
+                            NavigationBarItem(
+                                selected = false,
+                                onClick = { showAddSheet = true },
+                                icon = {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = tr("নতুন রেকর্ড যোগ করুন", "Add New Record")
+                                            )
+                                        }
+                                    }
+                                },
+                                label = { Text(tr("যোগ", "Add", "إضافة"), maxLines = 1) },
+                                modifier = Modifier.testTag("nav_add_button")
+                            )
+                        }
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.MEMBERS,
+                            onClick = { currentTab = MainTab.MEMBERS },
+                            icon = { Icon(if (currentTab == MainTab.MEMBERS) Icons.Filled.People else Icons.Outlined.People, contentDescription = null) },
+                            label = { Text(tr("সদস্য", "Members", "الأعضاء"), maxLines = 1) },
+                            modifier = Modifier.testTag("nav_tab_members")
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == MainTab.MORE,
+                            onClick = { currentTab = MainTab.MORE },
+                            icon = { Icon(if (currentTab == MainTab.MORE) Icons.Filled.GridView else Icons.Outlined.GridView, contentDescription = null) },
+                            label = { Text(tr("আরও", "More", "المزيد"), maxLines = 1) },
+                            modifier = Modifier.testTag("nav_tab_more")
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    MainTabContent(
+                        tab = currentTab,
+                        hasFinanceAccess = hasFinanceAccess,
+                        accountsInitialTab = accountsInitialTab,
+                        vm = vm,
+                        onOpenAccountsTab = { idx -> accountsInitialTab = idx; currentTab = MainTab.SECOND_TAB },
+                        onOpenOverlay = { overlayRoute = it },
+                        onOpenAddSheet = { showAddSheet = true },
+                        onShareFile = ::shareFile
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddSheet) {
+        GlobalAddBottomSheet(
+            vm = vm,
+            onDismiss = { showAddSheet = false },
+            onSelectAction = { action ->
+                showAddSheet = false
+                overlayRoute = when (action) {
+                    AddActionKind.DONATION -> OverlayRoute.TxEditor(JournalKind.DONATION)
+                    AddActionKind.EXPENSE -> OverlayRoute.TxEditor(JournalKind.EXPENSE)
+                    AddActionKind.TRANSFER -> OverlayRoute.TxEditor(JournalKind.TRANSFER)
+                    AddActionKind.CASHBOX -> OverlayRoute.CashboxEditor
+                    AddActionKind.CONTRIBUTION -> OverlayRoute.ContributionEditor(null)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MainTabContent(
+    tab: MainTab,
+    hasFinanceAccess: Boolean,
+    accountsInitialTab: Int,
+    vm: MihrabViewModel,
+    onOpenAccountsTab: (Int) -> Unit,
+    onOpenOverlay: (OverlayRoute) -> Unit,
+    onOpenAddSheet: () -> Unit,
+    onShareFile: (File, String) -> Unit
+) {
+    when (tab) {
+        MainTab.TODAY -> HomeScreen(
+            vm = vm,
+            onOpenAccounts = { onOpenAccountsTab(0) },
+            onOpenApprovals = { onOpenAccountsTab(1) },
+            onOpenFunds = { onOpenAccountsTab(2) },
+            onOpenPrayerSchedule = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.WORSHIP)) },
+            onOpenBackup = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.BACKUP)) },
+            onOpenAddSheet = onOpenAddSheet,
+            onOpenEntryDetail = { onOpenAccountsTab(0) }
+        )
+        MainTab.SECOND_TAB -> {
+            if (hasFinanceAccess) {
+                AccountsScreen(
+                    vm = vm,
+                    initialTab = accountsInitialTab,
+                    onOpenAddContribution = { personId -> onOpenOverlay(OverlayRoute.ContributionEditor(personId)) },
+                    onShareFile = onShareFile
+                )
+            } else {
+                WorshipScheduleScreen(
+                    vm = vm,
+                    onBack = null,
+                    onOpenDisplayBoard = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.DISPLAY_BOARD)) }
+                )
+            }
+        }
+        MainTab.MEMBERS -> PeopleScreen(
+            vm = vm,
+            onCollectContributionFor = { pid -> onOpenOverlay(OverlayRoute.ContributionEditor(pid)) }
+        )
+        MainTab.MORE -> MoreScreen(
+            vm = vm,
+            onNavigate = { dest -> onOpenOverlay(OverlayRoute.MoreSub(dest)) },
+            onExportMonthlyPdf = { file -> onShareFile(file, "application/pdf") },
+            onExportLedgerCsv = { file -> onShareFile(file, "text/csv") }
+        )
+    }
+}

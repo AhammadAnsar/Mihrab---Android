@@ -1,0 +1,6 @@
+{
+  "name": "Mihrab",
+  "description": "Bangladesh-first offline-first native Android mosque management app with relational SQLite double-entry ledger, donations, monthly contributions, cashbox counting, staff payroll, committee governance, prayer schedules, PDF/CSV reports, and encrypted backup/restore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

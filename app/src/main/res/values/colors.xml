@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mihrab_canvas_light">#F6F4EE</color>
+    <color name="mihrab_primary">#103B35</color>
+    <color name="mihrab_brass">#BFA16A</color>
+</resources>

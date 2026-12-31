@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">মিহরাব</string>
+    <string name="app_subtitle">অফলাইন মসজিদ ব্যবস্থাপনা</string>
+    <string name="nav_today">আজ</string>
+    <string name="nav_accounts">হিসাব</string>
+    <string name="nav_add">যোগ করুন</string>
+    <string name="nav_members">সদস্য</string>
+    <string name="nav_more">আরও</string>
+    <string name="nav_schedule">সময়সূচি</string>
+    <string name="offline_status">অফলাইনে কাজ চলছে</string>
+    <string name="lock_app">অ্যাপ লক করুন</string>
+</resources>

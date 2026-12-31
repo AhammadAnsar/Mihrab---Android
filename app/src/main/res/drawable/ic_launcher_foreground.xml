@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pointed Mihrab Arch Silhouette inside 66dp safe zone (x: 21..87, y: 21..87) -->
+    <path
+        android:fillColor="#F6F4EE"
+        android:pathData="M54,24 C45,31 35,40 35,54 L35,76 L41,76 L41,54 C41,44 47,37 54,32 C61,37 67,44 67,54 L67,76 L73,76 L73,54 C73,40 63,31 54,24 Z" />
+    <!-- Subtle Brass Keystone & Inner Arch Accent -->
+    <path
+        android:fillColor="#C9AE78"
+        android:pathData="M54,38 C49.5,42 46,47.5 46,54 L46,66 L49.5,66 L49.5,54 C49.5,49.5 51.5,45.5 54,43 C56.5,45.5 58.5,49.5 58.5,54 L58.5,66 L62,66 L62,54 C62,47.5 58.5,42 54,38 Z" />
+    <!-- Open Register Base Line representing Amanah & Mosque Ledger -->
+    <path
+        android:fillColor="#C9AE78"
+        android:pathData="M31,79 L52,79 L54,81.5 L56,79 L77,79 L77,83 L55.5,83 L54,85 L52.5,83 L31,83 Z" />
+</vector>

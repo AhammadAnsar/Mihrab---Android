@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">محراب</string>
+    <string name="app_subtitle">إدارة المسجد دون اتصال</string>
+    <string name="nav_today">اليوم</string>
+    <string name="nav_accounts">الحسابات</string>
+    <string name="nav_add">إضافة</string>
+    <string name="nav_members">الأعضاء</string>
+    <string name="nav_more">المزيد</string>
+    <string name="nav_schedule">المواقيت</string>
+    <string name="offline_status">العمل دون اتصال</string>
+    <string name="lock_app">قفل التطبيق</string>
+</resources>
