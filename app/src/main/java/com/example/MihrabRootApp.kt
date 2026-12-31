@@ -1,6 +1,5 @@
 package com.example
 
-import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,8 +16,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.database.JournalEntryEntity
 import com.example.core.designsystem.tr
 import com.example.core.model.JournalKind
+import com.example.core.model.ModuleKey
 import com.example.core.model.Permission
 import com.example.feature.MihrabViewModel
 import com.example.feature.accounts.*
@@ -30,7 +31,9 @@ import com.example.feature.onboarding.LockScreen
 import com.example.feature.operations.AssetsWaqfScreen
 import com.example.feature.operations.WelfareScreen
 import com.example.feature.people.PeopleScreen
+import com.example.feature.reports.ReportStudioScreen
 import com.example.feature.settings.*
+import com.example.feature.worship.DisplayStudioScreen
 import com.example.feature.worship.MosqueDisplayBoardScreen
 import com.example.feature.worship.WorshipScheduleScreen
 import com.example.ui.theme.MihrabTheme
@@ -89,7 +92,10 @@ fun MihrabRootApp(vm: MihrabViewModel) {
 private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
     val context = LocalContext.current
     val session by vm.session.collectAsStateWithLifecycle()
+    val modules by vm.enabledModules.collectAsStateWithLifecycle()
     val actor = session ?: return
+
+    fun modEnabled(key: ModuleKey): Boolean = modules[key.code] ?: key.defaultEnabled
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
@@ -102,15 +108,19 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
     var accountsInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var overlayRoute by remember { mutableStateOf<OverlayRoute?>(null) }
+    var homeEntryForDetail by remember { mutableStateOf<JournalEntryEntity?>(null) }
 
     // Clear incompatible sub-routes when active user/role changes
     LaunchedEffect(actor.userId) {
         overlayRoute = null
+        homeEntryForDetail = null
         currentTab = MainTab.TODAY
     }
 
     val hasFinanceAccess = actor.has(Permission.VIEW_FINANCE_AGGREGATE)
-    val canAddAny = actor.has(Permission.DRAFT_FINANCE) || actor.has(Permission.COUNT_CASHBOX) || actor.has(Permission.MANAGE_CONTRIBUTIONS)
+    val canAddAny = actor.has(Permission.DRAFT_FINANCE) ||
+        (modEnabled(ModuleKey.CASHBOX) && actor.has(Permission.COUNT_CASHBOX)) ||
+        (modEnabled(ModuleKey.CONTRIBUTIONS) && actor.has(Permission.MANAGE_CONTRIBUTIONS))
 
     fun shareFile(file: File, mimeType: String) {
         try {
@@ -126,7 +136,7 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
         }
     }
 
-    // Full-screen overlay routes (editors, sub-modules, TV display)
+    // Full-screen overlay routes (editors, sub-modules, Report Studio, Display Studio & Board)
     when (val route = overlayRoute) {
         is OverlayRoute.TxEditor -> {
             TransactionEditorScreen(
@@ -138,21 +148,29 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
             return
         }
         is OverlayRoute.CashboxEditor -> {
-            CashboxCounterScreen(
-                vm = vm,
-                onBack = { overlayRoute = null },
-                onSaved = { overlayRoute = null }
-            )
-            return
+            if (!modEnabled(ModuleKey.CASHBOX)) {
+                overlayRoute = null
+            } else {
+                CashboxCounterScreen(
+                    vm = vm,
+                    onBack = { overlayRoute = null },
+                    onSaved = { overlayRoute = null }
+                )
+                return
+            }
         }
         is OverlayRoute.ContributionEditor -> {
-            ContributionCollectorScreen(
-                vm = vm,
-                initialPersonId = route.personId,
-                onBack = { overlayRoute = null },
-                onSaved = { overlayRoute = null }
-            )
-            return
+            if (!modEnabled(ModuleKey.CONTRIBUTIONS)) {
+                overlayRoute = null
+            } else {
+                ContributionCollectorScreen(
+                    vm = vm,
+                    initialPersonId = route.personId,
+                    onBack = { overlayRoute = null },
+                    onSaved = { overlayRoute = null }
+                )
+                return
+            }
         }
         is OverlayRoute.MoreSub -> {
             when (route.dest) {
@@ -161,9 +179,21 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
                 MoreDestination.WORSHIP -> WorshipScheduleScreen(
                     vm = vm,
                     onBack = { overlayRoute = null },
-                    onOpenDisplayBoard = { overlayRoute = OverlayRoute.MoreSub(MoreDestination.DISPLAY_BOARD) }
+                    onOpenDisplayBoard = { overlayRoute = OverlayRoute.MoreSub(MoreDestination.DISPLAY_STUDIO) }
                 )
-                MoreDestination.DISPLAY_BOARD -> MosqueDisplayBoardScreen(vm = vm, onExit = { overlayRoute = null })
+                MoreDestination.DISPLAY_STUDIO -> DisplayStudioScreen(
+                    vm = vm,
+                    onBack = { overlayRoute = null },
+                    onLaunchFullscreen = { overlayRoute = OverlayRoute.MoreSub(MoreDestination.DISPLAY_BOARD) }
+                )
+                MoreDestination.DISPLAY_BOARD -> MosqueDisplayBoardScreen(
+                    vm = vm,
+                    onExitToAdmin = { overlayRoute = null }
+                )
+                MoreDestination.REPORT_STUDIO -> ReportStudioScreen(
+                    vm = vm,
+                    onBack = { overlayRoute = null }
+                )
                 MoreDestination.ASSETS_WAQF -> AssetsWaqfScreen(vm = vm, onBack = { overlayRoute = null })
                 MoreDestination.WELFARE -> WelfareScreen(vm = vm, onBack = { overlayRoute = null })
                 MoreDestination.BACKUP -> BackupAndRestoreScreen(vm = vm, onBack = { overlayRoute = null })
@@ -183,7 +213,6 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
         val isWideScreen = maxWidth >= 600.dp
 
         if (isWideScreen) {
-            // Tablet / Foldable NavigationRail layout
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -243,13 +272,13 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
                             onOpenAccountsTab = { idx -> accountsInitialTab = idx; currentTab = MainTab.SECOND_TAB },
                             onOpenOverlay = { overlayRoute = it },
                             onOpenAddSheet = { showAddSheet = true },
+                            onOpenHomeEntryDetail = { entry -> homeEntryForDetail = entry },
                             onShareFile = ::shareFile
                         )
                     }
                 }
             }
         } else {
-            // Mobile 5-position Bottom NavigationBar: আজ | হিসাব | + যোগ করুন | সদস্য | আরও
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -273,7 +302,6 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
                             label = { Text(secondTabLabel, maxLines = 1) },
                             modifier = Modifier.testTag("nav_tab_accounts")
                         )
-                        // Center + Primary Action (opens Add Sheet, NEVER a tab route!)
                         if (canAddAny) {
                             NavigationBarItem(
                                 selected = false,
@@ -323,6 +351,7 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
                         onOpenAccountsTab = { idx -> accountsInitialTab = idx; currentTab = MainTab.SECOND_TAB },
                         onOpenOverlay = { overlayRoute = it },
                         onOpenAddSheet = { showAddSheet = true },
+                        onOpenHomeEntryDetail = { entry -> homeEntryForDetail = entry },
                         onShareFile = ::shareFile
                     )
                 }
@@ -346,6 +375,19 @@ private fun AuthenticatedMihrabShell(vm: MihrabViewModel) {
             }
         )
     }
+
+    // P2-17: Direct entry detail dialog opened straight from Home recent transactions
+    homeEntryForDetail?.let { entry ->
+        EntryDetailDialog(
+            entry = entry,
+            vm = vm,
+            canReverse = actor.has(Permission.REVERSE_FINANCE),
+            canExportReceipt = actor.has(Permission.EXPORT_DETAILED_REPORTS),
+            canDraftEdit = actor.has(Permission.DRAFT_FINANCE),
+            onDismiss = { homeEntryForDetail = null },
+            onShareReceiptPdf = { file -> shareFile(file, "application/pdf") }
+        )
+    }
 }
 
 @Composable
@@ -357,6 +399,7 @@ private fun MainTabContent(
     onOpenAccountsTab: (Int) -> Unit,
     onOpenOverlay: (OverlayRoute) -> Unit,
     onOpenAddSheet: () -> Unit,
+    onOpenHomeEntryDetail: (JournalEntryEntity) -> Unit,
     onShareFile: (File, String) -> Unit
 ) {
     when (tab) {
@@ -367,8 +410,10 @@ private fun MainTabContent(
             onOpenFunds = { onOpenAccountsTab(2) },
             onOpenPrayerSchedule = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.WORSHIP)) },
             onOpenBackup = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.BACKUP)) },
+            onOpenProfileSettings = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.SETTINGS_USERS)) },
+            onOpenReports = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.REPORT_STUDIO)) },
             onOpenAddSheet = onOpenAddSheet,
-            onOpenEntryDetail = { onOpenAccountsTab(0) }
+            onOpenEntryDetail = onOpenHomeEntryDetail
         )
         MainTab.SECOND_TAB -> {
             if (hasFinanceAccess) {
@@ -376,13 +421,14 @@ private fun MainTabContent(
                     vm = vm,
                     initialTab = accountsInitialTab,
                     onOpenAddContribution = { personId -> onOpenOverlay(OverlayRoute.ContributionEditor(personId)) },
+                    onOpenReportStudio = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.REPORT_STUDIO)) },
                     onShareFile = onShareFile
                 )
             } else {
                 WorshipScheduleScreen(
                     vm = vm,
                     onBack = null,
-                    onOpenDisplayBoard = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.DISPLAY_BOARD)) }
+                    onOpenDisplayBoard = { onOpenOverlay(OverlayRoute.MoreSub(MoreDestination.DISPLAY_STUDIO)) }
                 )
             }
         }
@@ -392,9 +438,7 @@ private fun MainTabContent(
         )
         MainTab.MORE -> MoreScreen(
             vm = vm,
-            onNavigate = { dest -> onOpenOverlay(OverlayRoute.MoreSub(dest)) },
-            onExportMonthlyPdf = { file -> onShareFile(file, "application/pdf") },
-            onExportLedgerCsv = { file -> onShareFile(file, "text/csv") }
+            onNavigate = { dest -> onOpenOverlay(OverlayRoute.MoreSub(dest)) }
         )
     }
 }

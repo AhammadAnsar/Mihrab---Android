@@ -141,14 +141,23 @@ fun WelfareScreen(
     val canManage = session?.has(Permission.MANAGE_WELFARE) == true
     val canPost = session?.has(Permission.POST_FINANCE) == true
     val currency = mosque?.currencyCode ?: "BDT"
-    val zakatFund = funds.firstOrNull { it.code == "ZAK" } ?: funds.firstOrNull()
-    val cashAccount = accounts.firstOrNull { it.type == AccountType.ASSET && it.subtype == AccountSubtype.CASH } ?: accounts.firstOrNull { it.type == AccountType.ASSET }
+    val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.active } }
+    val defaultZakatFundId = remember(funds) { funds.firstOrNull { it.code == "ZAK" }?.id ?: funds.firstOrNull()?.id ?: "" }
 
     var showNewCase by remember { mutableStateOf(false) }
     var aliasName by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(WelfareCategory.ZAKAT) }
     var amountText by remember { mutableStateOf("") }
+    var caseFundId by remember(defaultZakatFundId) { mutableStateOf(defaultZakatFundId) }
     var notes by remember { mutableStateOf("") }
+
+    var approvingCase by remember { mutableStateOf<com.example.core.database.WelfareCaseEntity?>(null) }
+    var approveAmtText by remember { mutableStateOf("") }
+    var approveFundId by remember { mutableStateOf("") }
+
+    var disbursingCase by remember { mutableStateOf<com.example.core.database.WelfareCaseEntity?>(null) }
+    var disburseAssetId by remember(assetAccounts) { mutableStateOf(assetAccounts.firstOrNull { it.subtype == AccountSubtype.CASH }?.id ?: assetAccounts.firstOrNull()?.id ?: "") }
+    var disburseFundId by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -184,33 +193,56 @@ fun WelfareScreen(
                     }
                 } else {
                     items(cases, key = { it.id }) { c ->
+                        val statusLabel = when (c.status) {
+                            WelfareStatus.DISBURSED -> tr("বিতরণকৃত", "Disbursed")
+                            WelfareStatus.APPROVED -> tr("অনুমোদিত", "Approved")
+                            WelfareStatus.REVERSED -> tr("রিভার্সড", "Reversed")
+                            WelfareStatus.CLOSED -> tr("বন্ধ", "Closed")
+                            else -> tr("খোলা", "Open")
+                        }
+                        val pillContainer = when (c.status) {
+                            WelfareStatus.DISBURSED -> semantics.incomeContainer
+                            WelfareStatus.APPROVED -> MaterialTheme.colorScheme.primaryContainer
+                            WelfareStatus.REVERSED, WelfareStatus.CLOSED -> semantics.expenseContainer
+                            else -> semantics.warningContainer
+                        }
+                        val pillContent = when (c.status) {
+                            WelfareStatus.DISBURSED -> semantics.income
+                            WelfareStatus.APPROVED -> MaterialTheme.colorScheme.primary
+                            WelfareStatus.REVERSED, WelfareStatus.CLOSED -> semantics.expense
+                            else -> semantics.warning
+                        }
+
                         SanctuaryCard {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${c.caseCode} • ${c.aliasName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "${c.category} • ${tr("আবেদিত", "Requested")}: ${MoneyMath.formatMoney(c.requestedMinor, currency, lang, useBn)}",
+                                        "${c.category} • ${tr("আবেদিত", "Requested")}: ${MoneyMath.formatMoney(c.requestedMinor, currency, lang, useBn)}" +
+                                            if (c.approvedMinor > 0L) " • ${tr("অনুমোদিত", "Approved")}: ${MoneyMath.formatMoney(c.approvedMinor, currency, lang, useBn)}" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = semantics.mutedText
                                     )
                                 }
-                                StatusPill(
-                                    text = if (c.status == WelfareStatus.DISBURSED) tr("বিতরণকৃত", "Disbursed") else tr("খোলা", "Open"),
-                                    containerColor = if (c.status == WelfareStatus.DISBURSED) semantics.incomeContainer else semantics.warningContainer,
-                                    contentColor = if (c.status == WelfareStatus.DISBURSED) semantics.income else semantics.warning
-                                )
+                                StatusPill(text = statusLabel, containerColor = pillContainer, contentColor = pillContent)
                             }
-                            if (canManage && canPost && c.status != WelfareStatus.DISBURSED && cashAccount != null && zakatFund != null && mosque != null) {
+                            if (canManage && c.status == WelfareStatus.OPEN && funds.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        approveAmtText = (c.requestedMinor / 100L).toString()
+                                        approveFundId = c.fundId ?: defaultZakatFundId
+                                        approvingCase = c
+                                    },
+                                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                ) { Text(tr("আবেদন অনুমোদন করুন", "Approve Case")) }
+                            } else if (canManage && canPost && c.status == WelfareStatus.APPROVED && assetAccounts.isNotEmpty() && funds.isNotEmpty() && mosque != null) {
                                 Spacer(Modifier.height(10.dp))
                                 Button(
                                     onClick = {
-                                        vm.disburseWelfare(
-                                            caseId = c.id,
-                                            approvedMinor = c.requestedMinor,
-                                            assetAccountId = cashAccount.id,
-                                            fundId = c.fundId ?: zakatFund.id,
-                                            localDate = vm.clock.todayIso(mosque!!.zoneId)
-                                        )
+                                        disburseAssetId = assetAccounts.firstOrNull { it.subtype == AccountSubtype.CASH }?.id ?: assetAccounts.first().id
+                                        disburseFundId = c.fundId ?: defaultZakatFundId
+                                        disbursingCase = c
                                     },
                                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                 ) { Text(tr("তহবিল থেকে বিতরণ ও পোস্ট করুন", "Disburse & Post to Ledger")) }
@@ -235,6 +267,14 @@ fun WelfareScreen(
                     }
                     OutlinedTextField(value = aliasName, onValueChange = { aliasName = it }, label = { Text(tr("সংক্ষিপ্ত পরিচয় / কোড নাম *", "Minimized Alias *")) }, singleLine = true)
                     AmountInputField(value = amountText, onValueChange = { amountText = it }, label = tr("প্রয়োজনীয় সহায়তা *", "Requested Amount *"), currencyCode = currency)
+                    if (funds.isNotEmpty()) {
+                        Text(tr("প্রস্তাবিত তহবিল:", "Suggested Fund:"), style = MaterialTheme.typography.labelMedium)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            funds.forEach { f ->
+                                FilterChip(selected = caseFundId == f.id, onClick = { caseFundId = f.id }, label = { Text(f.nameBn) })
+                            }
+                        }
+                    }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(tr("সংক্ষিপ্ত নোট", "Notes")) })
                 }
             },
@@ -242,13 +282,80 @@ fun WelfareScreen(
                 Button(onClick = {
                     val amt = MoneyMath.parseToMinorOrNull(amountText) ?: 0L
                     if (amt > 0L) {
-                        vm.createWelfareCase(aliasName, category, amt, zakatFund?.id, notes) {
+                        vm.createWelfareCase(aliasName, category, amt, caseFundId.ifBlank { null }, notes) {
                             showNewCase = false; aliasName = ""; amountText = ""; notes = ""
                         }
                     }
                 }) { Text(tr("সংরক্ষণ", "Save")) }
             },
             dismissButton = { TextButton(onClick = { showNewCase = false }) { Text(tr("বাতিল", "Cancel")) } }
+        )
+    }
+
+    approvingCase?.let { c ->
+        AlertDialog(
+            onDismissRequest = { approvingCase = null },
+            title = { Text(tr("কল্যাণ আবেদন অনুমোদন", "Approve Welfare Case")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${c.caseCode} • ${c.aliasName}", fontWeight = FontWeight.SemiBold)
+                    AmountInputField(value = approveAmtText, onValueChange = { approveAmtText = it }, label = tr("অনুমোদিত পরিমাণ *", "Approved Amount *"), currencyCode = currency)
+                    Text(tr("কোন তহবিল থেকে:", "Approved Fund:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        funds.forEach { f ->
+                            FilterChip(selected = approveFundId == f.id, onClick = { approveFundId = f.id }, label = { Text(f.nameBn) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = MoneyMath.parseToMinorOrNull(approveAmtText) ?: 0L
+                    if (amt > 0L && approveFundId.isNotBlank()) {
+                        vm.approveWelfare(c.id, amt, approveFundId) { approvingCase = null }
+                    }
+                }) { Text(tr("অনুমোদন করুন", "Approve")) }
+            },
+            dismissButton = { TextButton(onClick = { approvingCase = null }) { Text(tr("বাতিল", "Cancel")) } }
+        )
+    }
+
+    disbursingCase?.let { c ->
+        AlertDialog(
+            onDismissRequest = { disbursingCase = null },
+            title = { Text(tr("সহায়তা বিতরণ ও খতিয়ানে পোস্ট", "Disburse Welfare Support")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${c.caseCode} • ${MoneyMath.formatMoney(c.approvedMinor.takeIf { it > 0L } ?: c.requestedMinor, currency, lang, useBn)}", fontWeight = FontWeight.SemiBold)
+                    Text(tr("কোন হিসাব থেকে প্রদান:", "Pay From Account:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        assetAccounts.forEach { acc ->
+                            FilterChip(selected = disburseAssetId == acc.id, onClick = { disburseAssetId = acc.id }, label = { Text(acc.nameBn) })
+                        }
+                    }
+                    Text(tr("কোন তহবিল থেকে:", "From Fund:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        funds.forEach { f ->
+                            FilterChip(selected = disburseFundId == f.id, onClick = { disburseFundId = f.id }, label = { Text(f.nameBn) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = disburseAssetId.isNotBlank() && disburseFundId.isNotBlank() && mosque != null,
+                    onClick = {
+                        vm.disburseWelfare(
+                            caseId = c.id,
+                            approvedMinor = c.approvedMinor.takeIf { it > 0L } ?: c.requestedMinor,
+                            assetAccountId = disburseAssetId,
+                            fundId = disburseFundId,
+                            localDate = vm.clock.todayIso(mosque!!.zoneId)
+                        ) { disbursingCase = null }
+                    }
+                ) { Text(tr("বিতরণ নিশ্চিত করুন", "Confirm Disbursement")) }
+            },
+            dismissButton = { TextButton(onClick = { disbursingCase = null }) { Text(tr("বাতিল", "Cancel")) } }
         )
     }
 }

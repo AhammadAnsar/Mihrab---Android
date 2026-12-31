@@ -22,6 +22,10 @@ data class MosqueEntity(
     val makerCheckerEnabled: Boolean = false,
     val soloMode: Boolean = true,
     val registrationRef: String = "",
+    val logoPath: String = "",
+    val contactPhone: String = "",
+    val establishedYear: String = "",
+    val inactivityLockMinutes: Int = 5,
     val createdAt: Long
 )
 
@@ -748,8 +752,11 @@ data class WelfareCaseEntity(
     val requestedMinor: Long,
     val approvedMinor: Long = 0L,
     val fundId: String? = null,
-    val status: String,    // OPEN / APPROVED / DISBURSED / CLOSED
+    val status: String,    // OPEN / APPROVED / DISBURSED / REVERSED / CLOSED
     val journalEntryId: String? = null,
+    val reviewedByUserId: String? = null,
+    val approvedByUserId: String? = null,
+    val reversedByEntryId: String? = null,
     val notes: String = "",
     val createdByUserId: String,
     val createdAt: Long
@@ -778,3 +785,77 @@ data class AuditEventEntity(
     val summary: String,
     val createdAt: Long
 )
+
+@Entity(
+    tableName = "person_roles",
+    primaryKeys = ["mosqueId", "personId", "roleTag"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MosqueEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mosqueId"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = PersonEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["personId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("mosqueId"), Index("personId")]
+)
+data class PersonRoleEntity(
+    val mosqueId: String,
+    val personId: String,
+    val roleTag: String
+)
+
+@Entity(
+    tableName = "cashbox_denominations",
+    primaryKeys = ["collectionId", "denominationMinor"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MosqueEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mosqueId"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = CashboxCollectionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["collectionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("mosqueId"), Index("collectionId")]
+)
+data class CashboxDenominationEntity(
+    val collectionId: String,
+    val mosqueId: String,
+    val denominationMinor: Long,
+    val noteCount: Int,
+    val subtotalMinor: Long
+)
+
+@Entity(
+    tableName = "display_settings",
+    foreignKeys = [
+        ForeignKey(
+            entity = MosqueEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mosqueId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class DisplaySettingsEntity(
+    @PrimaryKey val mosqueId: String,
+    val templateCode: String = "SANCTUARY_BOARD",
+    val use24Hour: Boolean = false,
+    val useBanglaDigits: Boolean = true,
+    val noticeDurationSec: Int = 10,
+    val darkTheme: Boolean = true,
+    val updatedAt: Long = 0L
+)
+

@@ -87,7 +87,8 @@ enum class Permission {
     MANAGE_ASSETS_WAQF,
     VIEW_WELFARE,
     MANAGE_WELFARE,
-    EXPORT_REPORTS,
+    EXPORT_AGGREGATE_REPORTS,
+    EXPORT_DETAILED_REPORTS,
     BACKUP_RESTORE,
     MANAGE_USERS_SETTINGS,
     VIEW_AUDIT_LOG
@@ -108,6 +109,23 @@ enum class ModuleKey(val code: String, val labelBn: String, val labelEn: String,
         AppLanguage.BANGLA -> labelBn
         AppLanguage.ENGLISH -> labelEn
         AppLanguage.ARABIC -> labelAr
+    }
+}
+
+enum class DisplayTemplate(val code: String, val labelBn: String, val labelEn: String, val labelAr: String) {
+    SANCTUARY_BOARD("SANCTUARY_BOARD", "প্রশান্ত মিহরাব বোর্ড", "Sanctuary Board", "لوحة المحراب"),
+    CHRONICLE_LED("CHRONICLE_LED", "হাই-কনট্রাস্ট ডিজিটাল বোর্ড", "Chronicle LED", "اللوحة الرقمية"),
+    EVENT_FOCUS("EVENT_FOCUS", "জুমা ও অনুষ্ঠান বোর্ড", "Event & Jumu'ah Focus", "لوحة الجمعة والفعاليات");
+
+    fun label(lang: AppLanguage): String = when (lang) {
+        AppLanguage.BANGLA -> labelBn
+        AppLanguage.ENGLISH -> labelEn
+        AppLanguage.ARABIC -> labelAr
+    }
+
+    companion object {
+        fun fromCode(code: String?): DisplayTemplate =
+            entries.firstOrNull { it.code == code } ?: SANCTUARY_BOARD
     }
 }
 
@@ -234,6 +252,7 @@ object WelfareStatus {
     const val OPEN = "OPEN"
     const val APPROVED = "APPROVED"
     const val DISBURSED = "DISBURSED"
+    const val REVERSED = "REVERSED"
     const val CLOSED = "CLOSED"
 }
 

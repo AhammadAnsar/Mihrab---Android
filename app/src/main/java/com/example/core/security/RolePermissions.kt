@@ -6,6 +6,7 @@ import com.example.core.model.RoleCode
 /**
  * Default-deny Role-Based Access Control matrix.
  * Enforced in Domain/Repository layers (not UI-only hiding).
+ * P0-01: EXPORT_AGGREGATE_REPORTS and EXPORT_DETAILED_REPORTS are strictly separated.
  */
 object RolePermissions {
 
@@ -29,7 +30,8 @@ object RolePermissions {
             Permission.MANAGE_STAFF_PAYROLL,
             Permission.VIEW_WORSHIP,
             Permission.VIEW_ASSETS_WAQF,
-            Permission.EXPORT_REPORTS,
+            Permission.EXPORT_AGGREGATE_REPORTS,
+            Permission.EXPORT_DETAILED_REPORTS,
             Permission.VIEW_AUDIT_LOG
         ),
         RoleCode.PRESIDENT_SECRETARY to setOf(
@@ -52,7 +54,8 @@ object RolePermissions {
             Permission.MANAGE_ASSETS_WAQF,
             Permission.VIEW_WELFARE,
             Permission.MANAGE_WELFARE,
-            Permission.EXPORT_REPORTS,
+            Permission.EXPORT_AGGREGATE_REPORTS,
+            Permission.EXPORT_DETAILED_REPORTS,
             Permission.BACKUP_RESTORE,
             Permission.VIEW_AUDIT_LOG
         ),
@@ -61,7 +64,8 @@ object RolePermissions {
             Permission.VIEW_COMMITTEE,
             Permission.VIEW_WORSHIP,
             Permission.VIEW_ASSETS_WAQF,
-            Permission.EXPORT_REPORTS
+            // P0-01: Committee members may export aggregate summaries ONLY — never row-level donor/detailed exports
+            Permission.EXPORT_AGGREGATE_REPORTS
         ),
         RoleCode.IMAM_KHATIB to setOf(
             Permission.VIEW_WORSHIP,

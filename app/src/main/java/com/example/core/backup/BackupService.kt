@@ -4,12 +4,16 @@ import androidx.room.withTransaction
 import com.example.core.data.PreferencesRepository
 import com.example.core.database.*
 import com.example.core.domain.DomainResult
+import com.example.core.model.MoneyMath
 import com.example.core.model.MosqueClock
 import com.example.core.model.Permission
 import com.example.core.security.BackupCrypto
+import com.example.core.security.PasswordHasher
 import com.example.core.security.SessionManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 data class BackupPreview(
     val schemaVersion: Int,
@@ -26,7 +30,9 @@ data class BackupPreview(
 
 /**
  * Portable authenticated `.mihrab-backup` exporter and staged verified restorer.
- * Uses AES-256-GCM with user recovery passphrase; never copies live WAL files or plaintext secrets.
+ * - P0-03: Guarded restore requiring BACKUP_RESTORE + password verification + confirmation on initialized DBs.
+ * - P0-06: Strict per-journal line validation, tenant match, KDF bounds, and bounded I/O.
+ * - P1-10: Bounded streaming helper for SAF I/O off the main thread.
  */
 class BackupService(
     private val db: MihrabDatabase,
@@ -34,6 +40,31 @@ class BackupService(
     private val prefs: PreferencesRepository,
     private val clock: MosqueClock
 ) {
+    companion object {
+        const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB hard ceiling
+        const val MIN_KDF_ITERATIONS = 10_000
+        const val MAX_KDF_ITERATIONS = 500_000
+
+        /**
+         * Reads an InputStream safely in bounded chunks so large/malicious SAF files cannot OOM the app (P1-10).
+         */
+        fun readBoundedBytes(input: InputStream, maxBytes: Int = MAX_BACKUP_BYTES): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Backup file exceeds safe ${maxBytes / (1024 * 1024)}MB size limit")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
+    }
+
     suspend fun createEncryptedBackup(passphrase: String): DomainResult<ByteArray> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.BACKUP_RESTORE)
@@ -74,6 +105,13 @@ class BackupService(
                         put("id", p.id); put("mosqueId", p.mosqueId); put("nameBn", p.nameBn); put("nameEn", p.nameEn)
                         put("phone", p.phone); put("area", p.area); put("rolesCsv", p.rolesCsv)
                         put("notes", p.notes); put("active", p.active); put("createdAt", p.createdAt)
+                    })
+                }
+            })
+            put("personRoles", JSONArray().apply {
+                db.personDao().getAllPersonRoles(mosqueId).forEach { pr ->
+                    put(JSONObject().apply {
+                        put("mosqueId", pr.mosqueId); put("personId", pr.personId); put("roleTag", pr.roleTag)
                     })
                 }
             })
@@ -140,6 +178,28 @@ class BackupService(
                     put(JSONObject().apply {
                         put("mosqueId", s.mosqueId); put("docType", s.docType)
                         put("periodKey", s.periodKey); put("nextNumber", s.nextNumber)
+                    })
+                }
+            })
+            put("cashboxCollections", JSONArray().apply {
+                db.accountingDao().getAllCashboxCollections(mosqueId).forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id); put("mosqueId", c.mosqueId); put("boxName", c.boxName)
+                        put("collectionDate", c.collectionDate); put("eventLabel", c.eventLabel)
+                        put("totalMinor", c.totalMinor); put("denominationsJson", c.denominationsJson)
+                        put("countedByName", c.countedByName); put("checkedByName", c.checkedByName)
+                        put("discrepancyNote", c.discrepancyNote); put("status", c.status)
+                        put("journalEntryId", c.journalEntryId ?: JSONObject.NULL)
+                        put("createdByUserId", c.createdByUserId); put("createdAt", c.createdAt)
+                    })
+                }
+            })
+            put("cashboxDenominations", JSONArray().apply {
+                db.accountingDao().getAllCashboxDenominations(mosqueId).forEach { d ->
+                    put(JSONObject().apply {
+                        put("collectionId", d.collectionId); put("mosqueId", d.mosqueId)
+                        put("denominationMinor", d.denominationMinor); put("noteCount", d.noteCount)
+                        put("subtotalMinor", d.subtotalMinor)
                     })
                 }
             })
@@ -221,6 +281,28 @@ class BackupService(
                     })
                 }
             })
+            put("welfareCases", JSONArray().apply {
+                db.governanceAndOpsDao().getAllWelfareCases(mosqueId).forEach { w ->
+                    put(JSONObject().apply {
+                        put("id", w.id); put("mosqueId", w.mosqueId); put("caseCode", w.caseCode)
+                        put("aliasName", w.aliasName); put("category", w.category); put("requestedMinor", w.requestedMinor)
+                        put("approvedMinor", w.approvedMinor); put("fundId", w.fundId ?: JSONObject.NULL)
+                        put("status", w.status); put("journalEntryId", w.journalEntryId ?: JSONObject.NULL)
+                        put("reviewedByUserId", w.reviewedByUserId ?: JSONObject.NULL)
+                        put("approvedByUserId", w.approvedByUserId ?: JSONObject.NULL)
+                        put("reversedByEntryId", w.reversedByEntryId ?: JSONObject.NULL)
+                        put("notes", w.notes); put("createdByUserId", w.createdByUserId); put("createdAt", w.createdAt)
+                    })
+                }
+            })
+            db.governanceAndOpsDao().getDisplaySettings(mosqueId)?.let { ds ->
+                put("displaySettings", JSONObject().apply {
+                    put("mosqueId", ds.mosqueId); put("templateCode", ds.templateCode)
+                    put("use24Hour", ds.use24Hour); put("useBanglaDigits", ds.useBanglaDigits)
+                    put("noticeDurationSec", ds.noticeDurationSec); put("darkTheme", ds.darkTheme)
+                    put("updatedAt", ds.updatedAt)
+                })
+            }
         }
 
         val envelope = BackupCrypto.encrypt(payload.toString(), passphrase.toCharArray())
@@ -235,10 +317,6 @@ class BackupService(
         return DomainResult.Success(container.toString().toByteArray(Charsets.UTF_8))
     }
 
-    /**
-     * Stages and decrypts a `.mihrab-backup` file in memory without touching the live database.
-     * Validates format, passphrase, GCM authentication tag, SHA-256 hash, schema version, and balanced lines.
-     */
     fun inspectBackup(bytes: ByteArray, passphrase: String): DomainResult<BackupPreview> {
         return try {
             val payload = decryptAndValidate(bytes, passphrase)
@@ -267,10 +345,58 @@ class BackupService(
     }
 
     /**
-     * Atomically restores a verified `.mihrab-backup` into SQLite and immediately locks SessionManager
-     * so the owner must re-authenticate with credentials (preventing post-restore auto-admin bypass).
+     * Guarded, staged, atomic restore (P0-03 & P0-06).
+     * - On an EMPTY fresh install: allowed directly after cryptographic + accounting validation.
+     * - On an ALREADY INITIALIZED database: REQUIRES active session with BACKUP_RESTORE permission,
+     *   explicit `confirmReplaceExisting = true`, AND verified `adminPassword` of the active user!
+     * - Always locks SessionManager immediately after restore.
      */
-    suspend fun restoreBackup(bytes: ByteArray, passphrase: String, fileName: String = "restored.mihrab-backup"): DomainResult<BackupPreview> {
+    suspend fun restoreBackup(
+        bytes: ByteArray,
+        passphrase: String,
+        fileName: String = "restored.mihrab-backup",
+        confirmReplaceExisting: Boolean = false,
+        adminPassword: String? = null
+    ): DomainResult<BackupPreview> {
+        val alreadyInitialized = db.mosqueDao().getAllMosques().isNotEmpty()
+        if (alreadyInitialized) {
+            val actor = sessionManager.current()
+                ?: return DomainResult.Failure(
+                    "বিদ্যমান তথ্য প্রতিস্থাপনের আগে অ্যাডমিন হিসেবে লগইন করুন",
+                    "Sign in as an authorized administrator before replacing existing mosque data",
+                    "AUTH_REQUIRED"
+                )
+            if (!actor.has(Permission.BACKUP_RESTORE)) {
+                return DomainResult.Failure(
+                    "ব্যাকআপ পুনরুদ্ধারের অনুমতি নেই",
+                    "Permission denied: BACKUP_RESTORE required",
+                    "PERMISSION_DENIED"
+                )
+            }
+            if (!confirmReplaceExisting) {
+                return DomainResult.Failure(
+                    "বিদ্যমান তথ্য প্রতিস্থাপনের চূড়ান্ত নিশ্চিতকরণ প্রয়োজন",
+                    "Explicit confirmation is required before replacing existing data",
+                    "CONFIRMATION_REQUIRED"
+                )
+            }
+            val pwd = adminPassword.orEmpty()
+            val dbUser = db.userDao().getUserById(actor.userId)
+            val pwdOk = dbUser != null && dbUser.active && PasswordHasher.verifyPassword(
+                password = pwd.toCharArray(),
+                saltHex = dbUser.passwordSalt,
+                expectedHashHex = dbUser.passwordHash,
+                iterations = dbUser.kdfIterations
+            )
+            if (!pwdOk) {
+                return DomainResult.Failure(
+                    "বিদ্যমান তথ্য প্রতিস্থাপনের জন্য আপনার বর্তমান পাসওয়ার্ড সঠিক নয়",
+                    "Current administrator password verification failed",
+                    "REAUTH_FAILED"
+                )
+            }
+        }
+
         val payload = try {
             decryptAndValidate(bytes, passphrase)
         } catch (e: Exception) {
@@ -298,6 +424,10 @@ class BackupService(
             makerCheckerEnabled = m.optBoolean("makerCheckerEnabled", false),
             soloMode = m.optBoolean("soloMode", true),
             registrationRef = m.optString("registrationRef", ""),
+            logoPath = m.optString("logoPath", ""),
+            contactPhone = m.optString("contactPhone", ""),
+            establishedYear = m.optString("establishedYear", ""),
+            inactivityLockMinutes = m.optInt("inactivityLockMinutes", 5).coerceIn(0, 60),
             createdAt = m.optLong("createdAt", clock.nowMillis())
         )
 
@@ -331,16 +461,30 @@ class BackupService(
             payload.getJSONArray("persons").let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    db.personDao().insertPerson(
-                        PersonEntity(
-                            id = o.getString("id"), mosqueId = o.getString("mosqueId"),
-                            nameBn = o.getString("nameBn"), nameEn = o.optString("nameEn"),
-                            phone = o.optString("phone"), area = o.optString("area"),
-                            rolesCsv = o.optString("rolesCsv"), notes = o.optString("notes"),
-                            active = o.optBoolean("active", true), createdAt = o.optLong("createdAt")
-                        )
+                    val person = PersonEntity(
+                        id = o.getString("id"), mosqueId = o.getString("mosqueId"),
+                        nameBn = o.getString("nameBn"), nameEn = o.optString("nameEn"),
+                        phone = o.optString("phone"), area = o.optString("area"),
+                        rolesCsv = o.optString("rolesCsv"), notes = o.optString("notes"),
+                        active = o.optBoolean("active", true), createdAt = o.optLong("createdAt")
                     )
+                    db.personDao().insertPerson(person)
+                    // Backfill normalized person_roles if restoring a v1 backup
+                    if (payload.optJSONArray("personRoles") == null && person.rolesCsv.isNotBlank()) {
+                        val tags = person.rolesCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                        if (tags.isNotEmpty()) {
+                            db.personDao().insertPersonRoles(tags.map { PersonRoleEntity(person.mosqueId, person.id, it) })
+                        }
+                    }
                 }
+            }
+            payload.optJSONArray("personRoles")?.let { arr ->
+                val list = ArrayList<PersonRoleEntity>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(PersonRoleEntity(o.getString("mosqueId"), o.getString("personId"), o.getString("roleTag")))
+                }
+                if (list.isNotEmpty()) db.personDao().insertPersonRoles(list)
             }
             payload.getJSONArray("accounts").let { arr ->
                 for (i in 0 until arr.length()) {
@@ -428,6 +572,36 @@ class BackupService(
                         ReceiptSequenceEntity(o.getString("mosqueId"), o.getString("docType"), o.getString("periodKey"), o.getLong("nextNumber"))
                     )
                 }
+            }
+            payload.optJSONArray("cashboxCollections")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    db.accountingDao().insertCashboxCollection(
+                        CashboxCollectionEntity(
+                            id = o.getString("id"), mosqueId = o.getString("mosqueId"), boxName = o.getString("boxName"),
+                            collectionDate = o.getString("collectionDate"), eventLabel = o.optString("eventLabel"),
+                            totalMinor = o.getLong("totalMinor"), denominationsJson = o.optString("denominationsJson", "{}"),
+                            countedByName = o.optString("countedByName"), checkedByName = o.optString("checkedByName"),
+                            discrepancyNote = o.optString("discrepancyNote"), status = o.getString("status"),
+                            journalEntryId = o.optNullableString("journalEntryId"),
+                            createdByUserId = o.getString("createdByUserId"), createdAt = o.optLong("createdAt")
+                        )
+                    )
+                }
+            }
+            payload.optJSONArray("cashboxDenominations")?.let { arr ->
+                val list = ArrayList<CashboxDenominationEntity>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(
+                        CashboxDenominationEntity(
+                            collectionId = o.getString("collectionId"), mosqueId = o.getString("mosqueId"),
+                            denominationMinor = o.getLong("denominationMinor"), noteCount = o.getInt("noteCount"),
+                            subtotalMinor = o.getLong("subtotalMinor")
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.accountingDao().insertCashboxDenominations(list)
             }
             payload.optJSONArray("contributionPlans")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -534,6 +708,41 @@ class BackupService(
                     )
                 }
             }
+            payload.optJSONArray("welfareCases")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    db.governanceAndOpsDao().insertWelfareCase(
+                        WelfareCaseEntity(
+                            id = o.getString("id"), mosqueId = o.getString("mosqueId"), caseCode = o.getString("caseCode"),
+                            aliasName = o.getString("aliasName"), category = o.getString("category"),
+                            requestedMinor = o.getLong("requestedMinor"), approvedMinor = o.optLong("approvedMinor"),
+                            fundId = o.optNullableString("fundId"), status = o.getString("status"),
+                            journalEntryId = o.optNullableString("journalEntryId"),
+                            reviewedByUserId = o.optNullableString("reviewedByUserId"),
+                            approvedByUserId = o.optNullableString("approvedByUserId"),
+                            reversedByEntryId = o.optNullableString("reversedByEntryId"),
+                            notes = o.optString("notes"), createdByUserId = o.getString("createdByUserId"),
+                            createdAt = o.optLong("createdAt")
+                        )
+                    )
+                }
+            }
+            val dsObj = payload.optJSONObject("displaySettings")
+            db.governanceAndOpsDao().upsertDisplaySettings(
+                if (dsObj != null) {
+                    DisplaySettingsEntity(
+                        mosqueId = mosque.id,
+                        templateCode = dsObj.optString("templateCode", "SANCTUARY_BOARD"),
+                        use24Hour = dsObj.optBoolean("use24Hour", false),
+                        useBanglaDigits = dsObj.optBoolean("useBanglaDigits", true),
+                        noticeDurationSec = dsObj.optInt("noticeDurationSec", 10).coerceIn(8, 20),
+                        darkTheme = dsObj.optBoolean("darkTheme", true),
+                        updatedAt = dsObj.optLong("updatedAt", clock.nowMillis())
+                    )
+                } else {
+                    DisplaySettingsEntity(mosqueId = mosque.id, updatedAt = clock.nowMillis())
+                }
+            )
         }
 
         // Security invariant: always clear active session after restore — never auto-select admin!
@@ -556,12 +765,23 @@ class BackupService(
         )
     }
 
+    /**
+     * Strict staged backup validation (P0-06):
+     * - Bounded payload size & KDF iteration bounds.
+     * - Single-tenant mosqueId match across all tables.
+     * - Per-journal line balance (each entry has >= 2 lines, strictly one positive side, Dr == Cr > 0).
+     * - Referential integrity for accountId, fundId, and entryId.
+     */
     private fun decryptAndValidate(bytes: ByteArray, passphrase: String): JSONObject {
-        require(bytes.size <= 50 * 1024 * 1024) { "Backup file exceeds safe 50MB limit" }
+        require(bytes.size <= MAX_BACKUP_BYTES) { "Backup file exceeds safe 25MB limit" }
         val container = JSONObject(String(bytes, Charsets.UTF_8))
+        val kdfIterations = container.getInt("kdfIterations")
+        require(kdfIterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) {
+            "Unsafe KDF iteration count: $kdfIterations"
+        }
         val envelope = BackupCrypto.EncryptedEnvelope(
             format = container.getString("format"),
-            kdfIterations = container.getInt("kdfIterations"),
+            kdfIterations = kdfIterations,
             saltBase64 = container.getString("saltBase64"),
             ivBase64 = container.getString("ivBase64"),
             ciphertextBase64 = container.getString("ciphertextBase64"),
@@ -570,20 +790,76 @@ class BackupService(
         val plaintext = BackupCrypto.decrypt(envelope, passphrase.toCharArray())
         val payload = JSONObject(plaintext)
         val schemaVersion = payload.getInt("schemaVersion")
-        if (schemaVersion > MihrabDatabase.SCHEMA_VERSION) {
-            throw IllegalArgumentException("Future schema version $schemaVersion not supported")
+        if (schemaVersion < 1 || schemaVersion > MihrabDatabase.SCHEMA_VERSION) {
+            throw IllegalArgumentException("Unsupported schema version $schemaVersion")
         }
-        // Validate financial double-entry balance in staged payload BEFORE modifying live DB
+
+        val mosqueId = payload.getJSONObject("mosque").getString("id")
+        require(mosqueId.isNotBlank()) { "Missing mosque ID" }
+
+        // Collect valid IDs and enforce single-tenant mosqueId across all tables
+        fun verifyTenantArray(key: String, required: Boolean = false): Set<String> {
+            val arr = if (required) payload.getJSONArray(key) else payload.optJSONArray(key) ?: return emptySet()
+            val ids = HashSet<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val rowMosqueId = o.getString("mosqueId")
+                require(rowMosqueId == mosqueId) { "Cross-tenant row detected in $key" }
+                if (o.has("id")) ids.add(o.getString("id"))
+            }
+            return ids
+        }
+
+        verifyTenantArray("users", required = true)
+        verifyTenantArray("persons", required = true)
+        val accountIds = verifyTenantArray("accounts", required = true)
+        val fundIds = verifyTenantArray("funds", required = true)
+        verifyTenantArray("fiscalPeriods", required = true)
+        val entryIds = verifyTenantArray("journalEntries", required = true)
+        verifyTenantArray("journalLines", required = true)
+        verifyTenantArray("enabledModules")
+        verifyTenantArray("personRoles")
+        verifyTenantArray("cashboxCollections")
+        verifyTenantArray("cashboxDenominations")
+        verifyTenantArray("contributionPlans")
+        verifyTenantArray("contributionObligations")
+        verifyTenantArray("paymentAllocations")
+        verifyTenantArray("prayerSchedules")
+        verifyTenantArray("notices")
+        verifyTenantArray("staff")
+        verifyTenantArray("payrollRuns")
+        verifyTenantArray("assets")
+        verifyTenantArray("welfareCases")
+
+        // P0-06: Per-journal double-entry invariant check
         val lines = payload.getJSONArray("journalLines")
-        var totalDr = 0L
-        var totalCr = 0L
+        val perEntryStats = HashMap<String, Triple<Int, Long, Long>>() // entryId -> (count, dr, cr)
         for (i in 0 until lines.length()) {
             val l = lines.getJSONObject(i)
-            totalDr += l.getLong("debitMinor")
-            totalCr += l.getLong("creditMinor")
+            val entryId = l.getString("entryId")
+            val accId = l.getString("accountId")
+            val fundId = l.getString("fundId")
+            require(entryIds.contains(entryId)) { "Journal line references missing entry $entryId" }
+            require(accountIds.contains(accId)) { "Journal line references missing account $accId" }
+            require(fundIds.contains(fundId)) { "Journal line references missing fund $fundId" }
+            val dr = l.getLong("debitMinor")
+            val cr = l.getLong("creditMinor")
+            require(dr >= 0L && cr >= 0L) { "Negative debit/credit in backup line" }
+            require((dr > 0L) xor (cr > 0L)) { "Backup journal line must have strictly one positive side" }
+            val cur = perEntryStats[entryId] ?: Triple(0, 0L, 0L)
+            perEntryStats[entryId] = Triple(
+                cur.first + 1,
+                MoneyMath.checkedAdd(cur.second, dr),
+                MoneyMath.checkedAdd(cur.third, cr)
+            )
         }
-        if (totalDr != totalCr) {
-            throw IllegalStateException("Corrupt financial ledger in backup: Dr=$totalDr != Cr=$totalCr")
+        for (entryId in entryIds) {
+            val stats = perEntryStats[entryId]
+                ?: throw IllegalStateException("Journal entry $entryId has zero lines in backup")
+            require(stats.first >= 2) { "Journal entry $entryId has fewer than 2 lines" }
+            require(stats.second > 0L && stats.second == stats.third) {
+                "Journal entry $entryId is unbalanced in backup (Dr=${stats.second}, Cr=${stats.third})"
+            }
         }
         return payload
     }
@@ -594,7 +870,9 @@ class BackupService(
         put("address", m.address); put("zoneId", m.zoneId); put("currencyCode", m.currencyCode)
         put("fiscalStartMonth", m.fiscalStartMonth); put("approvalThresholdMinor", m.approvalThresholdMinor)
         put("makerCheckerEnabled", m.makerCheckerEnabled); put("soloMode", m.soloMode)
-        put("registrationRef", m.registrationRef); put("createdAt", m.createdAt)
+        put("registrationRef", m.registrationRef); put("logoPath", m.logoPath)
+        put("contactPhone", m.contactPhone); put("establishedYear", m.establishedYear)
+        put("inactivityLockMinutes", m.inactivityLockMinutes); put("createdAt", m.createdAt)
     }
 
     private fun JSONObject.optNullableString(key: String): String? =

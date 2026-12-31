@@ -10,7 +10,7 @@ import java.util.TimeZone
 
 /**
  * Canonical money arithmetic (Long minor units, e.g., 100 poisha = 1 BDT),
- * localized digit parsing/rendering, and minSdk-24-safe Mosque timezone date/time helpers.
+ * localized digit parsing/rendering, strict calendar validation, and minSdk-24-safe helpers.
  */
 object MoneyMath {
     const val MINOR_FACTOR = 100L
@@ -19,16 +19,13 @@ object MoneyMath {
     private val banglaDigits = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
     private val arabicDigits = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
 
-    /**
-     * Converts Bengali (০-৯) and Arabic-Indic (٠-٩) digits to canonical ASCII digits.
-     */
     fun normalizeDigits(input: String): String {
         val sb = StringBuilder(input.length)
         for (ch in input) {
             when {
                 ch in '০'..'৯' -> sb.append(('0'.code + (ch.code - '০'.code)).toChar())
                 ch in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
-                ch == '٬' || ch == ',' || ch == ' ' -> Unit // strip grouping separators
+                ch == '٬' || ch == ',' || ch == ' ' -> Unit
                 ch == '٫' -> sb.append('.')
                 else -> sb.append(ch)
             }
@@ -36,10 +33,6 @@ object MoneyMath {
         return sb.toString().trim()
     }
 
-    /**
-     * Parses a user-entered positive or zero currency amount into checked Long minor units.
-     * Returns null if invalid, negative, or overflowing.
-     */
     fun parseToMinorOrNull(rawInput: String, allowZero: Boolean = false): Long? {
         val normalized = normalizeDigits(rawInput)
         if (normalized.isEmpty()) return null
@@ -105,10 +98,6 @@ object MoneyMath {
         else -> "$currencyCode "
     }
 
-    /**
-     * Formats minor units using South Asian (lakh/crore) grouping for BDT or standard grouping,
-     * keeping decimal places only when non-zero or explicitly requested.
-     */
     fun formatMoney(
         minor: Long,
         currencyCode: String = "BDT",
@@ -136,6 +125,41 @@ object MoneyMath {
         return formatDigits(combined, lang, useBanglaDigits)
     }
 
+    fun formatTimeDisplay(
+        hhMm: String,
+        use24Hour: Boolean,
+        lang: AppLanguage,
+        useBanglaDigits: Boolean
+    ): String {
+        val parts = hhMm.split(":")
+        val hour = parts.getOrNull(0)?.toIntOrNull() ?: return hhMm
+        val min = parts.getOrNull(1)?.toIntOrNull() ?: return hhMm
+        if (hour !in 0..23 || min !in 0..59) return hhMm
+        val formatted = if (use24Hour) {
+            String.format(Locale.US, "%02d:%02d", hour, min)
+        } else {
+            val h12 = when {
+                hour == 0 -> 12
+                hour > 12 -> hour - 12
+                else -> hour
+            }
+            val period = when (lang) {
+                AppLanguage.BANGLA -> when {
+                    hour < 4 -> "রাত"
+                    hour < 12 -> "সকাল"
+                    hour < 15 -> "দুপুর"
+                    hour < 18 -> "বিকাল"
+                    hour < 20 -> "সন্ধ্যা"
+                    else -> "রাত"
+                }
+                AppLanguage.ARABIC -> if (hour < 12) "ص" else "م"
+                AppLanguage.ENGLISH -> if (hour < 12) "AM" else "PM"
+            }
+            String.format(Locale.US, "%d:%02d %s", h12, min, period)
+        }
+        return formatDigits(formatted, lang, useBanglaDigits)
+    }
+
     private fun formatSouthAsianInteger(value: Long): String {
         val s = value.toString()
         if (s.length <= 3) return s
@@ -153,9 +177,66 @@ object MoneyMath {
 }
 
 /**
- * MinSdk-24-compatible Mosque timezone date/time provider.
- * Uses canonical ISO YYYY-MM-DD, YYYY-MM, and HH:mm strings stored in UTC-independent mosque time.
+ * MinSdk-24-safe strict calendar date validator and period boundary calculator (P0-04 / P0-05).
  */
+object MosqueDateValidator {
+    private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private val YEAR_MONTH_REGEX = Regex("""^\d{4}-\d{2}$""")
+
+    fun isLeapYear(year: Int): Boolean =
+        (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
+    fun daysInMonth(year: Int, month: Int): Int = when (month) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> if (isLeapYear(year)) 29 else 28
+        else -> 0
+    }
+
+    fun isValidIsoDate(isoDate: String): Boolean {
+        if (!ISO_DATE_REGEX.matches(isoDate)) return false
+        val year = isoDate.substring(0, 4).toIntOrNull() ?: return false
+        val month = isoDate.substring(5, 7).toIntOrNull() ?: return false
+        val day = isoDate.substring(8, 10).toIntOrNull() ?: return false
+        if (year !in 1900..2100 || month !in 1..12) return false
+        return day in 1..daysInMonth(year, month)
+    }
+
+    fun isValidYearMonth(ym: String): Boolean {
+        if (!YEAR_MONTH_REGEX.matches(ym)) return false
+        val year = ym.substring(0, 4).toIntOrNull() ?: return false
+        val month = ym.substring(5, 7).toIntOrNull() ?: return false
+        return year in 1900..2100 && month in 1..12
+    }
+
+    fun monthStartDate(ym: String): String {
+        require(isValidYearMonth(ym)) { "Invalid year-month: $ym" }
+        return "$ym-01"
+    }
+
+    fun monthEndDate(ym: String): String {
+        require(isValidYearMonth(ym)) { "Invalid year-month: $ym" }
+        val year = ym.substring(0, 4).toInt()
+        val month = ym.substring(5, 7).toInt()
+        val lastDay = daysInMonth(year, month)
+        return String.format(Locale.US, "%04d-%02d-%02d", year, month, lastDay)
+    }
+
+    fun previousYearMonth(ym: String): String {
+        require(isValidYearMonth(ym)) { "Invalid year-month: $ym" }
+        val year = ym.substring(0, 4).toInt()
+        val month = ym.substring(5, 7).toInt()
+        return if (month == 1) {
+            String.format(Locale.US, "%04d-12", year - 1)
+        } else {
+            String.format(Locale.US, "%04d-%02d", year, month - 1)
+        }
+    }
+
+    fun yearStartDate(year: Int): String = String.format(Locale.US, "%04d-01-01", year)
+    fun yearEndDate(year: Int): String = String.format(Locale.US, "%04d-12-31", year)
+}
+
 interface MosqueClock {
     fun nowMillis(): Long
     fun todayIso(zoneId: String): String
@@ -227,9 +308,6 @@ class SystemMosqueClock(
     }
 }
 
-/**
- * Standard BDT banknote/coin denominations for Friday cashbox counting.
- */
 object BdtDenominations {
     val notesMinor: List<Long> = listOf(
         1000_00L, 500_00L, 200_00L, 100_00L, 50_00L, 20_00L, 10_00L, 5_00L, 2_00L, 1_00L

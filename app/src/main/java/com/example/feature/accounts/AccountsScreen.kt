@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.database.JournalEntryEntity
 import com.example.core.database.JournalLineEntity
 import com.example.core.designsystem.*
+import com.example.core.domain.DomainResult
 import com.example.core.model.*
 import com.example.feature.MihrabViewModel
 import com.example.ui.theme.LocalAppLanguage
@@ -33,12 +34,10 @@ fun AccountsScreen(
     vm: MihrabViewModel,
     initialTab: Int = 0,
     onOpenAddContribution: (String?) -> Unit,
+    onOpenReportStudio: () -> Unit,
     onShareFile: (File, String) -> Unit
 ) {
-    val lang = LocalAppLanguage.current
-    val useBn = LocalUseBanglaDigits.current
     val semantics = LocalMihrabSemantics.current
-
     val session by vm.session.collectAsStateWithLifecycle()
     val mosque by vm.activeMosque.collectAsStateWithLifecycle()
     val actor = session ?: return
@@ -56,7 +55,6 @@ fun AccountsScreen(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header & Scrollable Tab Row
         Surface(color = MaterialTheme.colorScheme.background) {
             Column {
                 Row(
@@ -97,7 +95,11 @@ fun AccountsScreen(
                 1 -> ApprovalsTab(vm = vm)
                 2 -> FundsTab(vm = vm, currencyCode = activeMosque.currencyCode)
                 3 -> ContributionsTab(vm = vm, currencyCode = activeMosque.currencyCode, onCollectFor = onOpenAddContribution)
-                4 -> ReconcileAndReportsTab(vm = vm, currencyCode = activeMosque.currencyCode, onShareFile = onShareFile)
+                4 -> ReconcileAndReportsTab(
+                    vm = vm,
+                    currencyCode = activeMosque.currencyCode,
+                    onOpenReportStudio = onOpenReportStudio
+                )
             }
         }
     }
@@ -107,6 +109,8 @@ fun AccountsScreen(
             entry = entry,
             vm = vm,
             canReverse = actor.has(Permission.REVERSE_FINANCE),
+            canExportReceipt = actor.has(Permission.EXPORT_DETAILED_REPORTS),
+            canDraftEdit = actor.has(Permission.DRAFT_FINANCE),
             onDismiss = { selectedEntryForDetail = null },
             onShareReceiptPdf = { file -> onShareFile(file, "application/pdf") }
         )
@@ -119,11 +123,13 @@ private fun LedgerTab(
     onSelectEntry: (JournalEntryEntity) -> Unit
 ) {
     val lang = LocalAppLanguage.current
+    val useBn = LocalUseBanglaDigits.current
     val semantics = LocalMihrabSemantics.current
     val search by vm.ledgerSearch.collectAsStateWithLifecycle()
     val statusFilter by vm.ledgerStatusFilter.collectAsStateWithLifecycle()
     val kindFilter by vm.ledgerKindFilter.collectAsStateWithLifecycle()
     val entries by vm.filteredLedgerEntries.collectAsStateWithLifecycle()
+    val totalCount by vm.filteredLedgerTotalCount.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("ledger_list"),
@@ -158,6 +164,15 @@ private fun LedgerTab(
                     label = { Text(tr("সব", "All")) },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 )
+                FilterChip(
+                    selected = statusFilter == JournalStatus.RETURNED,
+                    onClick = {
+                        vm.setLedgerKindFilter("")
+                        vm.setLedgerStatusFilter(if (statusFilter == JournalStatus.RETURNED) "" else JournalStatus.RETURNED)
+                    },
+                    label = { Text(tr("ফেরত (সংশোধন)", "Returned")) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                )
                 listOf(
                     JournalKind.DONATION to tr("অনুদান", "Donations"),
                     JournalKind.CONTRIBUTION to tr("চাঁদা", "Contributions"),
@@ -174,6 +189,17 @@ private fun LedgerTab(
                     )
                 }
             }
+            if (totalCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = tr(
+                        "দেখানো হচ্ছে ${MoneyMath.formatDigits(entries.size.toString(), lang, useBn)} / মোট ${MoneyMath.formatDigits(totalCount.toString(), lang, useBn)} টি লেনদেন",
+                        "Showing ${entries.size} of $totalCount entries"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = semantics.mutedText
+                )
+            }
         }
 
         if (entries.isEmpty()) {
@@ -188,6 +214,25 @@ private fun LedgerTab(
             items(entries, key = { it.id }) { entry ->
                 SanctuaryCard(contentPadding = PaddingValues(0.dp)) {
                     LedgerEntryRow(entry = entry, onClick = { onSelectEntry(entry) })
+                }
+            }
+            if (entries.size < totalCount) {
+                item(key = "load_more") {
+                    OutlinedButton(
+                        onClick = { vm.loadMoreLedger() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("ledger_load_more_btn")
+                    ) {
+                        Text(
+                            tr(
+                                "আরও লেনদেন দেখুন (${MoneyMath.formatDigits((totalCount - entries.size).toString(), lang, useBn)} টি বাকি)",
+                                "Load More (${totalCount - entries.size} remaining)"
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -273,21 +318,42 @@ private fun ApprovalsTab(vm: MihrabViewModel) {
     rejectTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { rejectTarget = null },
-            title = { Text(tr("বাতিল বা ফেরতের কারণ", "Reason for Return / Rejection")) },
+            title = { Text(tr("সংশোধনের জন্য ফেরত বা বাতিল", "Return for Edit or Reject")) },
             text = {
-                OutlinedTextField(
-                    value = rejectReason,
-                    onValueChange = { rejectReason = it },
-                    label = { Text(tr("স্পষ্ট কারণ লিখুন *", "Reason *")) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr("সংশোধনের জন্য ফেরত দিলে দাখিলকারী তথ্য ঠিক করে পুনরায় জমা দিতে পারবেন।", "Returning for edit lets the submitter correct and resubmit."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantics.mutedText
+                    )
+                    OutlinedTextField(
+                        value = rejectReason,
+                        onValueChange = { rejectReason = it },
+                        label = { Text(tr("স্পষ্ট কারণ লিখুন *", "Reason *")) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    vm.reviewEntry(target.id, target.version, approve = false, returnForEdit = false, reason = rejectReason) {
-                        rejectTarget = null
-                    }
-                }) { Text(tr("বাতিল করুন", "Reject")) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = rejectReason.trim().isNotEmpty(),
+                        onClick = {
+                            vm.reviewEntry(target.id, target.version, approve = false, returnForEdit = true, reason = rejectReason) {
+                                rejectTarget = null
+                            }
+                        }
+                    ) { Text(tr("সংশোধনে ফেরত", "Return")) }
+                    Button(
+                        enabled = rejectReason.trim().isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = semantics.expense),
+                        onClick = {
+                            vm.reviewEntry(target.id, target.version, approve = false, returnForEdit = false, reason = rejectReason) {
+                                rejectTarget = null
+                            }
+                        }
+                    ) { Text(tr("বাতিল", "Reject")) }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { rejectTarget = null }) { Text(tr("ফিরে যান", "Cancel")) }
@@ -422,7 +488,9 @@ private fun ContributionsTab(
     val funds by vm.funds.collectAsStateWithLifecycle()
     val mosque by vm.activeMosque.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
-    val canManage = session?.has(Permission.MANAGE_CONTRIBUTIONS) == true
+    val modules by vm.enabledModules.collectAsStateWithLifecycle()
+    val contribEnabled = modules[ModuleKey.CONTRIBUTIONS.code] ?: ModuleKey.CONTRIBUTIONS.defaultEnabled
+    val canManage = contribEnabled && session?.has(Permission.MANAGE_CONTRIBUTIONS) == true
 
     var showNewPlan by remember { mutableStateOf(false) }
     var planPersonId by remember { mutableStateOf("") }
@@ -434,6 +502,17 @@ private fun ContributionsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (!contribEnabled) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Outlined.Block,
+                    title = tr("মাসিক চাঁদা মডিউল বন্ধ রয়েছে", "Contributions Module Disabled"),
+                    subtitle = tr("সেটিংস থেকে মাসিক চাঁদা মডিউল চালু করে ব্যবহার করুন।", "Enable Monthly Contributions in Settings to manage dues.")
+                )
+            }
+            return@LazyColumn
+        }
+
         if (canManage) {
             item(key = "contrib_actions") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -551,7 +630,7 @@ private fun ContributionsTab(
 private fun ReconcileAndReportsTab(
     vm: MihrabViewModel,
     currencyCode: String,
-    onShareFile: (File, String) -> Unit
+    onOpenReportStudio: () -> Unit
 ) {
     val lang = LocalAppLanguage.current
     val useBn = LocalUseBanglaDigits.current
@@ -572,39 +651,30 @@ private fun ReconcileAndReportsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Export Real PDF / CSV Reports
-        item(key = "export_card") {
-            SanctuaryCard {
-                Text(tr("রিপোর্ট ও প্রিন্ট (PDF / CSV)", "Reports & Printable Statements"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    tr("সকল পোস্টকৃত লেনদেনের পূর্ণ ডাটাবেস থেকে A4 প্রিন্টযোগ্য পিডিএফ ও এক্সেল সিএসভি তৈরি করুন।", "Generate A4 printable Bangla PDF statements and safe UTF-8 CSV exports from full SQL totals."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = semantics.mutedText
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { vm.generateMonthlyPdf { f -> onShareFile(f, "application/pdf") } },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("export_monthly_pdf_btn")
-                    ) {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("মাসিক PDF", "Monthly PDF"))
-                    }
-                    OutlinedButton(
-                        onClick = { vm.generateLedgerCsv { f -> onShareFile(f, "text/csv") } },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("export_ledger_csv_btn")
-                    ) {
-                        Icon(Icons.Outlined.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("খতিয়ান CSV", "Ledger CSV"))
-                    }
+        if (session?.has(Permission.EXPORT_AGGREGATE_REPORTS) == true) {
+            item(key = "export_card") {
+                SanctuaryCard {
+                    Text(tr("রিপোর্ট স্টুডিও (PDF / CSV)", "Report Studio (PDF & CSV)"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        tr(
+                            "নির্দিষ্ট মাস, বছর বা কাস্টম তারিখের প্রারম্ভিক জের, আয়-ব্যয়, সমাপনী জের ও ট্রায়াল ব্যালেন্সসহ A4 বাংলা পিডিএফ ও CSV তৈরি করুন।",
+                            "Generate period-bounded A4 Bengali PDF statements (Opening, Period, Closing, Trial Balance) and safe UTF-8 CSV exports."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantics.mutedText
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryActionButton(
+                        text = tr("রিপোর্ট স্টুডিও খুলুন", "Open Report Studio"),
+                        icon = Icons.Outlined.PictureAsPdf,
+                        onClick = onOpenReportStudio,
+                        testTag = "open_report_studio_btn"
+                    )
                 }
             }
         }
 
-        // Physical Cash Reconciliation
         if (cashAccount != null && session?.has(Permission.RECONCILE_CASH) == true) {
             item(key = "reconcile_form") {
                 SanctuaryCard {
@@ -657,7 +727,6 @@ private fun ReconcileAndReportsTab(
             }
         }
 
-        // Fiscal Periods
         if (periods.isNotEmpty()) {
             item(key = "periods_card") {
                 SanctuaryCard {
@@ -705,10 +774,12 @@ private fun ReconcileAndReportsTab(
 }
 
 @Composable
-private fun EntryDetailDialog(
+internal fun EntryDetailDialog(
     entry: JournalEntryEntity,
     vm: MihrabViewModel,
     canReverse: Boolean,
+    canExportReceipt: Boolean,
+    canDraftEdit: Boolean,
     onDismiss: () -> Unit,
     onShareReceiptPdf: (File) -> Unit
 ) {
@@ -716,15 +787,29 @@ private fun EntryDetailDialog(
     val useBn = LocalUseBanglaDigits.current
     val semantics = LocalMihrabSemantics.current
     val accounts by vm.accounts.collectAsStateWithLifecycle()
+    val funds by vm.funds.collectAsStateWithLifecycle()
+    val session by vm.session.collectAsStateWithLifecycle()
 
     var lines by remember(entry.id) { mutableStateOf<List<JournalLineEntity>>(emptyList()) }
     var showAccountingLines by remember { mutableStateOf(false) }
     var showReverseInput by remember { mutableStateOf(false) }
     var reverseReason by remember { mutableStateOf("") }
 
+    // Returned-entry edit & resubmit state (P1-15)
+    var showResubmitForm by remember { mutableStateOf(false) }
+    var editAmountText by remember(entry.id) { mutableStateOf((entry.totalAmountMinor / 100.0).let { if (entry.totalAmountMinor % 100L == 0L) (entry.totalAmountMinor / 100L).toString() else it.toString() }) }
+    var editMemo by remember(entry.id) { mutableStateOf(entry.memo) }
+    var editRef by remember(entry.id) { mutableStateOf(entry.referenceNo) }
+    var editDate by remember(entry.id) { mutableStateOf(entry.localDate) }
+    var editError by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(entry.id) {
         lines = vm.getEntryLines(entry.id)
     }
+
+    val canEditReturned = canDraftEdit &&
+        entry.status == JournalStatus.RETURNED &&
+        (entry.createdByUserId == session?.userId || session?.role == RoleCode.OWNER_ADMIN)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -740,64 +825,147 @@ private fun EntryDetailDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(entry.memo, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${entry.localDate} • ${journalKindLabel(entry.kind, lang)} • ${paymentMethodLabel(entry.paymentMethod, lang)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = semantics.mutedText
-                )
-                if (entry.personDisplayName.isNotBlank()) {
-                    Text(tr("ব্যক্তি: ", "Person: ") + entry.personDisplayName, style = MaterialTheme.typography.bodySmall)
-                }
-
-                TextButton(onClick = { showAccountingLines = !showAccountingLines }) {
-                    Text(if (showAccountingLines) tr("ডেবিট/ক্রেডিট লুকান", "Hide Debit/Credit") else tr("ডেবিট/ক্রেডিট বিবরণ দেখুন", "View Debit/Credit Lines"))
-                }
-                if (showAccountingLines) {
-                    lines.forEach { l ->
-                        val accName = accounts.firstOrNull { it.id == l.accountId }?.nameBn ?: l.accountId.take(6)
-                        val side = if (l.debitMinor > 0L) "Dr ${MoneyMath.formatMoney(l.debitMinor, entry.currencyCode, lang, useBn)}"
-                        else "Cr ${MoneyMath.formatMoney(l.creditMinor, entry.currencyCode, lang, useBn)}"
-                        Text("• $accName — $side", style = MaterialTheme.typography.bodySmall)
+                if (!showResubmitForm) {
+                    Text(entry.memo, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${entry.localDate} • ${journalKindLabel(entry.kind, lang)} • ${paymentMethodLabel(entry.paymentMethod, lang)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantics.mutedText
+                    )
+                    if (entry.personDisplayName.isNotBlank()) {
+                        Text(tr("ব্যক্তি: ", "Person: ") + entry.personDisplayName, style = MaterialTheme.typography.bodySmall)
                     }
-                }
+                    if (!entry.rejectionReason.isNullOrBlank()) {
+                        Surface(
+                            color = semantics.warningContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tr("ফেরত/বাতিলের কারণ: ", "Reviewer Note: ") + entry.rejectionReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantics.warning,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
 
-                if (showReverseInput) {
+                    TextButton(onClick = { showAccountingLines = !showAccountingLines }) {
+                        Text(if (showAccountingLines) tr("ডেবিট/ক্রেডিট লুকান", "Hide Debit/Credit") else tr("ডেবিট/ক্রেডিট বিবরণ দেখুন", "View Debit/Credit Lines"))
+                    }
+                    if (showAccountingLines) {
+                        lines.forEach { l ->
+                            val accName = accounts.firstOrNull { it.id == l.accountId }?.nameBn ?: l.accountId.take(6)
+                            val side = if (l.debitMinor > 0L) "Dr ${MoneyMath.formatMoney(l.debitMinor, entry.currencyCode, lang, useBn)}"
+                            else "Cr ${MoneyMath.formatMoney(l.creditMinor, entry.currencyCode, lang, useBn)}"
+                            Text("• $accName — $side", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    if (showReverseInput) {
+                        OutlinedTextField(
+                            value = reverseReason,
+                            onValueChange = { reverseReason = it },
+                            label = { Text(tr("রিভার্সালের কারণ লিখুন *", "Reversal Reason *")) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    InlineErrorBanner(editError)
+                    AmountInputField(
+                        value = editAmountText,
+                        onValueChange = { editAmountText = it; editError = null },
+                        label = tr("সংশোধিত টাকার পরিমাণ *", "Revised Amount *"),
+                        currencyCode = entry.currencyCode
+                    )
                     OutlinedTextField(
-                        value = reverseReason,
-                        onValueChange = { reverseReason = it },
-                        label = { Text(tr("রিভার্সালের কারণ লিখুন *", "Reversal Reason *")) },
+                        value = editMemo,
+                        onValueChange = { editMemo = it; editError = null },
+                        label = { Text(tr("সংশোধিত বিবরণ *", "Revised Description *")) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editDate,
+                        onValueChange = { editDate = it; editError = null },
+                        label = { Text(tr("তারিখ (YYYY-MM-DD)", "Date")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editRef,
+                        onValueChange = { editRef = it },
+                        label = { Text(tr("রেফারেন্স / বিল নং", "Ref / Bill No.")) },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entry.status == JournalStatus.POSTED) {
-                    OutlinedButton(onClick = {
-                        vm.generateReceiptPdf(entry) { file -> onShareReceiptPdf(file) }
-                    }) {
-                        Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("রসিদ PDF", "Receipt"))
-                    }
-                }
-                if (canReverse && entry.status == JournalStatus.POSTED && entry.kind != JournalKind.REVERSAL) {
-                    if (!showReverseInput) {
-                        TextButton(onClick = { showReverseInput = true }) {
-                            Text(tr("রিভার্স", "Reverse"), color = semantics.expense)
-                        }
+            if (showResubmitForm) {
+                Button(onClick = {
+                    val amt = MoneyMath.parseToMinorOrNull(editAmountText, allowZero = false)
+                    val assetLine = lines.firstOrNull { l -> accounts.any { it.id == l.accountId && it.type == AccountType.ASSET } }
+                    val counterLine = lines.firstOrNull { l -> l.id != assetLine?.id }
+                    val primaryId = assetLine?.accountId ?: accounts.firstOrNull { it.type == AccountType.ASSET }?.id.orEmpty()
+                    val counterId = counterLine?.accountId ?: accounts.firstOrNull { it.type == AccountType.EXPENSE }?.id.orEmpty()
+                    val fundId = assetLine?.fundId ?: funds.firstOrNull()?.id.orEmpty()
+                    if (amt == null) {
+                        editError = trStatic(lang, "সঠিক ধনাত্মক টাকার পরিমাণ লিখুন", "Enter valid positive amount")
                     } else {
-                        Button(onClick = {
-                            vm.reverseEntry(entry.id, reverseReason) { onDismiss() }
-                        }) { Text(tr("নিশ্চিত", "Confirm")) }
+                        vm.resubmitReturnedEntry(
+                            entryId = entry.id,
+                            expectedVersion = entry.version,
+                            amountMinor = amt,
+                            localDate = editDate,
+                            primaryAssetAccountId = primaryId,
+                            counterAccountId = counterId,
+                            fundId = fundId,
+                            paymentMethod = entry.paymentMethod,
+                            memo = editMemo,
+                            referenceNo = editRef
+                        ) { res ->
+                            when (res) {
+                                is DomainResult.Success -> onDismiss()
+                                is DomainResult.Failure -> editError = res.message(lang)
+                            }
+                        }
+                    }
+                }) { Text(tr("পুনরায় দাখিল করুন", "Resubmit")) }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canEditReturned) {
+                        Button(onClick = { showResubmitForm = true }) {
+                            Text(tr("সংশোধন করুন", "Edit & Resubmit"))
+                        }
+                    }
+                    if (canExportReceipt && entry.status == JournalStatus.POSTED) {
+                        OutlinedButton(onClick = {
+                            vm.generateReceiptPdf(entry) { file -> onShareReceiptPdf(file) }
+                        }) {
+                            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("রসিদ PDF", "Receipt"))
+                        }
+                    }
+                    if (canReverse && entry.status == JournalStatus.POSTED && entry.kind != JournalKind.REVERSAL) {
+                        if (!showReverseInput) {
+                            TextButton(onClick = { showReverseInput = true }) {
+                                Text(tr("রিভার্স", "Reverse"), color = semantics.expense)
+                            }
+                        } else {
+                            Button(onClick = {
+                                vm.reverseEntry(entry.id, reverseReason) { onDismiss() }
+                            }) { Text(tr("নিশ্চিত", "Confirm")) }
+                        }
                     }
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("বন্ধ", "Close")) }
+            TextButton(onClick = {
+                if (showResubmitForm) showResubmitForm = false else onDismiss()
+            }) { Text(if (showResubmitForm) tr("পেছনে", "Back") else tr("বন্ধ", "Close")) }
         }
     )
 }

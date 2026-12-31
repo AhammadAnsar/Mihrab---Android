@@ -11,6 +11,7 @@ import com.example.core.domain.OperationsService
 import com.example.core.model.MosqueClock
 import com.example.core.model.SystemMosqueClock
 import com.example.core.reporting.ReportExporter
+import com.example.core.reporting.ReportService
 import com.example.core.security.SessionManager
 
 /**
@@ -41,5 +42,8 @@ class AppContainer(context: Context) {
     }
     val reportExporter: ReportExporter by lazy {
         ReportExporter(appContext, clock)
+    }
+    val reportService: ReportService by lazy {
+        ReportService(database, sessionManager, reportExporter, clock)
     }
 }

@@ -49,32 +49,52 @@ fun MihrabArchMark(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val strokeW = (w * 0.085f).coerceAtLeast(2f)
+        val outerStroke = (w * 0.08f).coerceAtLeast(2f)
+        val innerStroke = (w * 0.055f).coerceAtLeast(1.4f)
 
-        val archPath = Path().apply {
-            moveTo(w * 0.22f, h * 0.78f)
-            lineTo(w * 0.22f, h * 0.48f)
-            cubicTo(w * 0.22f, h * 0.28f, w * 0.38f, h * 0.18f, w * 0.50f, h * 0.10f)
-            cubicTo(w * 0.62f, h * 0.18f, w * 0.78f, h * 0.28f, w * 0.78f, h * 0.48f)
-            lineTo(w * 0.78f, h * 0.78f)
+        val outerArch = Path().apply {
+            moveTo(w * 0.20f, h * 0.78f)
+            lineTo(w * 0.20f, h * 0.48f)
+            cubicTo(w * 0.20f, h * 0.28f, w * 0.36f, h * 0.17f, w * 0.50f, h * 0.10f)
+            cubicTo(w * 0.64f, h * 0.17f, w * 0.80f, h * 0.28f, w * 0.80f, h * 0.48f)
+            lineTo(w * 0.80f, h * 0.78f)
         }
         drawPath(
-            path = archPath,
+            path = outerArch,
             color = archColor,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+            style = Stroke(width = outerStroke, cap = StrokeCap.Round)
         )
 
-        val registerPath = Path().apply {
+        val innerArch = Path().apply {
+            moveTo(w * 0.32f, h * 0.78f)
+            lineTo(w * 0.32f, h * 0.52f)
+            cubicTo(w * 0.32f, h * 0.38f, w * 0.42f, h * 0.30f, w * 0.50f, h * 0.25f)
+            cubicTo(w * 0.58f, h * 0.30f, w * 0.68f, h * 0.38f, w * 0.68f, h * 0.52f)
+            lineTo(w * 0.68f, h * 0.78f)
+        }
+        drawPath(
+            path = innerArch,
+            color = accentColor,
+            style = Stroke(width = innerStroke, cap = StrokeCap.Round)
+        )
+
+        val lightDiamond = Path().apply {
+            moveTo(w * 0.50f, h * 0.39f)
+            lineTo(w * 0.55f, h * 0.48f)
+            lineTo(w * 0.50f, h * 0.57f)
+            lineTo(w * 0.45f, h * 0.48f)
+            close()
+        }
+        drawPath(path = lightDiamond, color = archColor)
+
+        val plinthPath = Path().apply {
             moveTo(w * 0.14f, h * 0.86f)
-            lineTo(w * 0.46f, h * 0.86f)
-            lineTo(w * 0.50f, h * 0.92f)
-            lineTo(w * 0.54f, h * 0.86f)
             lineTo(w * 0.86f, h * 0.86f)
         }
         drawPath(
-            path = registerPath,
+            path = plinthPath,
             color = accentColor,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+            style = Stroke(width = innerStroke * 1.15f, cap = StrokeCap.Round)
         )
     }
 }

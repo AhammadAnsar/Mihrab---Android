@@ -33,6 +33,8 @@ fun HomeScreen(
     onOpenFunds: () -> Unit,
     onOpenPrayerSchedule: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenProfileSettings: () -> Unit,
+    onOpenReports: () -> Unit,
     onOpenAddSheet: () -> Unit,
     onOpenEntryDetail: (JournalEntryEntity) -> Unit
 ) {
@@ -43,6 +45,7 @@ fun HomeScreen(
     val session by vm.session.collectAsStateWithLifecycle()
     val mosque by vm.activeMosque.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val modules by vm.enabledModules.collectAsStateWithLifecycle()
     val dashboard by vm.financeDashboard.collectAsStateWithLifecycle()
     val selectedYm by vm.selectedPeriodYm.collectAsStateWithLifecycle()
     val recentEntries by vm.recentEntries.collectAsStateWithLifecycle()
@@ -53,12 +56,17 @@ fun HomeScreen(
 
     val actor = session ?: return
     val activeMosque = mosque ?: return
+    fun modEnabled(key: ModuleKey): Boolean = modules[key.code] ?: key.defaultEnabled
+
     val canSeeFinance = actor.has(Permission.VIEW_FINANCE_AGGREGATE)
     val canSeeFinanceDetail = actor.has(Permission.VIEW_FINANCE_DETAIL)
     val canApprove = actor.has(Permission.APPROVE_FINANCE)
     val canEditPrayer = actor.has(Permission.EDIT_PRAYER_SCHEDULE)
+    val canExportReports = actor.has(Permission.EXPORT_AGGREGATE_REPORTS)
+    val worshipEnabled = modEnabled(ModuleKey.WORSHIP)
+    val contributionsEnabled = modEnabled(ModuleKey.CONTRIBUTIONS)
 
-    // Isolated visible minute ticker ONLY for Next Prayer band (no whole-app recomposition)
+    // Isolated visible minute ticker ONLY for Next Prayer band
     var currentHm by remember(activeMosque.zoneId) { mutableStateOf(vm.clock.currentTimeHm(activeMosque.zoneId)) }
     var currentDow by remember(activeMosque.zoneId) { mutableIntStateOf(vm.clock.currentDayOfWeek(activeMosque.zoneId)) }
     LaunchedEffect(activeMosque.zoneId) {
@@ -79,6 +87,16 @@ fun HomeScreen(
     val backupNeedsAttention = prefs.lastLocalCommitMillis > 0L &&
         (prefs.lastExportedBackupMillis == 0L || prefs.lastLocalCommitMillis > prefs.lastExportedBackupMillis)
 
+    val localityLine = remember(activeMosque.upazila, activeMosque.district, activeMosque.establishedYear, lang, useBn) {
+        buildList {
+            val place = listOf(activeMosque.upazila, activeMosque.district).filter { it.isNotBlank() }.joinToString(", ")
+            if (place.isNotBlank()) add(place)
+            if (activeMosque.establishedYear.isNotBlank()) {
+                add(trStatic(lang, "স্থাপিত ", "Est. ") + MoneyMath.formatDigits(activeMosque.establishedYear, lang, useBn))
+            }
+        }.joinToString(" • ")
+    }
+
     CenteredResponsiveContainer(maxWidth = 760.dp) {
         LazyColumn(
             modifier = Modifier
@@ -87,54 +105,72 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Quiet Header Band
-            item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // 1. Quiet Sanctuary Mosque Profile Card (Identity, Photo/Emblem, Offline Status & Quick Lock)
+            item(key = "mosque_profile_card") {
+                SanctuaryCard(
+                    onClick = onOpenProfileSettings,
+                    modifier = Modifier.testTag("home_mosque_profile_card")
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MihrabArchMark(modifier = Modifier.size(34.dp))
-                        Column {
-                            Text(
-                                text = if (lang == AppLanguage.ENGLISH) activeMosque.nameEn else activeMosque.nameBn,
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            MosqueLogoAvatar(
+                                logoPath = activeMosque.logoPath,
+                                contentDescription = tr("মসজিদের প্রতীক বা ছবি", "Mosque emblem or photo"),
+                                size = 54.dp
                             )
-                            Text(
-                                text = "${actor.displayName} • ${actor.role.label(lang)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semantics.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (lang == AppLanguage.ENGLISH) activeMosque.nameEn else activeMosque.nameBn,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (localityLine.isNotBlank()) {
+                                    Text(
+                                        text = localityLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = semantics.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${actor.displayName} • ${actor.role.label(lang)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { vm.lockApp() },
+                            modifier = Modifier.testTag("home_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = tr("অ্যাপ লক করুন", "Lock app", "قفل التطبيق")
                             )
                         }
                     }
-                    IconButton(
-                        onClick = { vm.lockApp() },
-                        modifier = Modifier.testTag("home_lock_button")
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = tr("অ্যাপ লক করুন", "Lock app", "قفل التطبيق")
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OfflineStatusPill()
-                    if (activeMosque.soloMode) {
+                        OfflineStatusPill()
                         StatusPill(
-                            text = tr("একক পরিচালনা", "Solo Mode", "إدارة فردية"),
+                            text = MosqueProfileType.fromCode(activeMosque.profileType).label(lang),
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = semantics.mutedText
                         )
@@ -142,94 +178,96 @@ fun HomeScreen(
                 }
             }
 
-            // 2. Single Next Prayer Band (Only approved/configured schedules; never invented defaults)
-            item(key = "next_prayer") {
-                if (nextPrayer != null) {
-                    SanctuaryCard(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        onClick = onOpenPrayerSchedule
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // 2. Next Prayer Band (Only when Worship module enabled; strictly approved/configured schedules)
+            if (worshipEnabled && actor.has(Permission.VIEW_WORSHIP)) {
+                item(key = "next_prayer") {
+                    if (nextPrayer != null) {
+                        SanctuaryCard(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f),
+                            onClick = onOpenPrayerSchedule
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (nextPrayer.isTomorrow) {
+                                                tr("আগামীকালের প্রথম জামাত", "Tomorrow's First Jamaat", "أول جماعة غداً")
+                                            } else {
+                                                tr("পরবর্তী জামাত", "Next Jamaat", "الجماعة القادمة")
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        StatusPill(
+                                            text = if (nextPrayer.sourceType == PrayerSourceType.APPROVED) {
+                                                tr("মসজিদের অনুমোদিত", "Approved", "معتمد")
+                                            } else {
+                                                tr("গণনাকৃত", "Calculated", "محسوب")
+                                            },
+                                            containerColor = MaterialTheme.colorScheme.surface,
+                                            contentColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Text(
-                                        text = if (nextPrayer.isTomorrow) {
-                                            tr("আগামীকালের প্রথম জামাত", "Tomorrow's First Jamaat", "أول جماعة غداً")
-                                        } else {
-                                            tr("পরবর্তী জামাত", "Next Jamaat", "الجماعة القادمة")
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = "${nextPrayer.prayerCode.label(lang)}  •  ${
+                                            NextPrayerCalculator.formatTime12h(nextPrayer.jamaatTime, lang, useBn)
+                                        }",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
-                                    StatusPill(
-                                        text = if (nextPrayer.sourceType == PrayerSourceType.APPROVED) {
-                                            tr("মসজিদের অনুমোদিত", "Approved", "معتمد")
-                                        } else {
-                                            tr("গণনাকৃত", "Calculated", "محسوب")
-                                        },
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.primary
+                                    Text(
+                                        text = "${tr("আজান", "Adhan", "الأذان")}: ${
+                                            NextPrayerCalculator.formatTime12h(nextPrayer.adhanTime, lang, useBn)
+                                        }  •  ${tr("আজকের সময়সূচি দেখুন", "View schedule", "عرض المواقيت")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = semantics.mutedText
                                     )
                                 }
-                                Text(
-                                    text = "${nextPrayer.prayerCode.label(lang)}  •  ${
-                                        NextPrayerCalculator.formatTime12h(nextPrayer.jamaatTime, lang, useBn)
-                                    }",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "${tr("আজান", "Adhan", "الأذان")}: ${
-                                        NextPrayerCalculator.formatTime12h(nextPrayer.adhanTime, lang, useBn)
-                                    }  •  ${tr("আজকের সময়সূচি দেখুন", "View schedule", "عرض المواقيت")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = semantics.mutedText
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Outlined.Schedule,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
                         }
-                    }
-                } else if (canEditPrayer) {
-                    SanctuaryCard(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        onClick = onOpenPrayerSchedule
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    } else if (canEditPrayer) {
+                        SanctuaryCard(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            onClick = onOpenPrayerSchedule
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = tr("জামাতের সময়সূচি সেট করুন", "Set Approved Jamaat Schedule", "تعيين أوقات الجماعة"),
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = tr("মসজিদ কমিটি বা ইমামের অনুমোদিত নামাজের সময় যুক্ত করুন", "Add locally approved adhan & jamaat times"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = semantics.mutedText
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tr("জামাতের সময়সূচি সেট করুন", "Set Approved Jamaat Schedule", "تعيين أوقات الجماعة"),
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = tr("মসজিদ কমিটি বা ইমামের অনুমোদিত নামাজের সময় যুক্ত করুন", "Add locally approved adhan & jamaat times"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = semantics.mutedText
+                                    )
+                                }
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                             }
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                         }
                     }
                 }
             }
 
-            // 3. Finance Summary Card (Authorized roles only; Cash / Bank / Mobile distinct!)
+            // 3. Finance Summary Card (Authorized roles only; Cash / Bank / Mobile distinct)
             if (canSeeFinance) {
                 item(key = "finance_summary") {
                     SanctuaryCard(modifier = Modifier.testTag("home_finance_card")) {
@@ -328,13 +366,21 @@ fun HomeScreen(
                             ) {
                                 Text(tr("তহবিল দেখুন", "View Funds"))
                             }
-                            if (canSeeFinanceDetail) {
+                            if (canExportReports) {
+                                FilledTonalButton(
+                                    onClick = onOpenReports,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text(tr("রিপোর্ট স্টুডিও", "Reports"))
+                                }
+                            } else if (canSeeFinanceDetail) {
                                 FilledTonalButton(
                                     onClick = onOpenAccounts,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                                 ) {
-                                    Text(tr("খতিয়ান ও রিপোর্ট", "Ledger & Reports"))
+                                    Text(tr("খতিয়ান", "Ledger"))
                                 }
                             }
                         }
@@ -342,9 +388,9 @@ fun HomeScreen(
                 }
             }
 
-            // 4. "এখন যা করণীয়" Action Inbox (Real items only; zero fake tasks)
+            // 4. "এখন যা করণীয়" Action Inbox (Real items only; module-aware)
             val actionItemsCount = (if (canApprove && pendingApprovals.isNotEmpty()) 1 else 0) +
-                (if (canSeeFinanceDetail && unpaidObligationCount > 0) 1 else 0) +
+                (if (contributionsEnabled && canSeeFinanceDetail && unpaidObligationCount > 0) 1 else 0) +
                 (if (actor.has(Permission.BACKUP_RESTORE) && backupNeedsAttention) 1 else 0)
 
             if (actionItemsCount > 0) {
@@ -377,7 +423,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (canSeeFinanceDetail && unpaidObligationCount > 0) {
+                if (contributionsEnabled && canSeeFinanceDetail && unpaidObligationCount > 0) {
                     item(key = "action_dues") {
                         SanctuaryCard(onClick = onOpenAccounts) {
                             Row(
@@ -425,7 +471,7 @@ fun HomeScreen(
                 }
             }
 
-            // 5. Role-Appropriate Recent Feed: Finance Ledger OR Imam/Worship Notices & Schedule
+            // 5. Role-Appropriate Recent Feed: Finance Ledger OR Worship Notices
             if (canSeeFinanceDetail) {
                 item(key = "recent_header") {
                     SectionHeading(
@@ -465,8 +511,7 @@ fun HomeScreen(
                         }
                     }
                 }
-            } else {
-                // Imam / Worship role home: Approved Schedule & Active Notices (no private finance leaked!)
+            } else if (worshipEnabled) {
                 item(key = "worship_notices_header") {
                     SectionHeading(
                         title = tr("মসজিদ নোটিশ ও কর্মসূচি", "Mosque Notices & Programs"),

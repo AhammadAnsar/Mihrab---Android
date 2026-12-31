@@ -8,14 +8,18 @@
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="0"
+                android:startX="54"
                 android:startY="0"
-                android:endX="108"
+                android:endX="54"
                 android:endY="108"
                 android:type="linear">
-                <item android:color="#164A42" android:offset="0.0" />
-                <item android:color="#0C2C28" android:offset="1.0" />
+                <item android:color="#155A46" android:offset="0.0" />
+                <item android:color="#0D3B2E" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+    <!-- Subtle inner architectural halo -->
+    <path
+        android:fillColor="#1A9D783C"
+        android:pathData="M54,18 C36,18 22,34 22,54 C22,74 36,90 54,90 C72,90 86,74 86,54 C86,34 72,18 54,18 Z" />
 </vector>

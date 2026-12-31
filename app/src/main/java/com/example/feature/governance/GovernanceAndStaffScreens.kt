@@ -252,9 +252,7 @@ fun StaffPayrollScreen(
     val canManage = session?.has(Permission.MANAGE_STAFF_PAYROLL) == true
     val canPost = session?.has(Permission.POST_FINANCE) == true
     val currency = mosque?.currencyCode ?: "BDT"
-    val cashAccount = accounts.firstOrNull { it.type == AccountType.ASSET && it.subtype == AccountSubtype.CASH }
-        ?: accounts.firstOrNull { it.type == AccountType.ASSET }
-    val generalFund = funds.firstOrNull()
+    val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.active } }
 
     var showAddStaff by remember { mutableStateOf(false) }
     var staffPersonId by remember { mutableStateOf("") }
@@ -262,9 +260,14 @@ fun StaffPayrollScreen(
     var baseSalaryText by remember { mutableStateOf("12000") }
     var allowanceText by remember { mutableStateOf("2000") }
 
+    var payingRun by remember { mutableStateOf<com.example.core.database.PayrollDetailRow?>(null) }
+    var payAssetId by remember(assetAccounts) { mutableStateOf(assetAccounts.firstOrNull { it.subtype == AccountSubtype.CASH }?.id ?: assetAccounts.firstOrNull()?.id ?: "") }
+    var payFundId by remember(funds) { mutableStateOf(funds.firstOrNull { it.code == "GEN" }?.id ?: funds.firstOrNull()?.id ?: "") }
+    var payMethod by remember { mutableStateOf(PaymentMethodCode.CASH) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = { MihrabSubTopBar(title = tr("ইমাম, জনবল ও বেতন", "Staff & Atomic Payroll"), onBack = onBack) }
+        topBar = { MihrabSubTopBar(title = tr("ইমাম, জনবল ও বেতন", "Staff & Payroll"), onBack = onBack) }
     ) { innerPadding ->
         CenteredResponsiveContainer(maxWidth = 760.dp, modifier = Modifier.padding(innerPadding)) {
             LazyColumn(
@@ -368,20 +371,17 @@ fun StaffPayrollScreen(
                                     onClick = { vm.approvePayroll(pr.payrollId) },
                                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                 ) { Text(tr("বেতন অনুমোদন করুন", "Approve Payroll")) }
-                            } else if (canManage && canPost && pr.status == PayrollStatus.APPROVED && cashAccount != null && generalFund != null && mosque != null) {
+                            } else if (canManage && canPost && pr.status == PayrollStatus.APPROVED && assetAccounts.isNotEmpty() && funds.isNotEmpty() && mosque != null) {
                                 Spacer(Modifier.height(10.dp))
                                 Button(
                                     onClick = {
-                                        vm.payPayroll(
-                                            payrollId = pr.payrollId,
-                                            assetAccountId = cashAccount.id,
-                                            fundId = generalFund.id,
-                                            method = PaymentMethodCode.CASH,
-                                            localDate = vm.clock.todayIso(mosque!!.zoneId)
-                                        )
+                                        payAssetId = assetAccounts.firstOrNull { it.subtype == AccountSubtype.CASH }?.id ?: assetAccounts.first().id
+                                        payFundId = funds.firstOrNull { it.code == "GEN" }?.id ?: funds.first().id
+                                        payMethod = PaymentMethodCode.CASH
+                                        payingRun = pr
                                     },
                                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                                ) { Text(tr("নগদ পরিশোধ ও খতিয়ানে পোস্ট করুন", "Pay Cash & Post to Ledger")) }
+                                ) { Text(tr("বেতন পরিশোধ ও খতিয়ানে পোস্ট করুন", "Pay & Post to Ledger")) }
                             }
                         }
                     }
@@ -421,6 +421,51 @@ fun StaffPayrollScreen(
                 }) { Text(tr("সংরক্ষণ", "Save")) }
             },
             dismissButton = { TextButton(onClick = { showAddStaff = false }) { Text(tr("বাতিল", "Cancel")) } }
+        )
+    }
+
+    payingRun?.let { run ->
+        AlertDialog(
+            onDismissRequest = { payingRun = null },
+            title = { Text(tr("বেতন পরিশোধ নিশ্চিত করুন", "Confirm Payroll Payment")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${run.personNameBn} (${run.designationBn}) • ${MoneyMath.formatMoney(run.netMinor, currency, lang, useBn)}", fontWeight = FontWeight.SemiBold)
+                    Text(tr("কোন হিসাব থেকে পরিশোধ:", "Pay From Account:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        assetAccounts.forEach { acc ->
+                            FilterChip(selected = payAssetId == acc.id, onClick = { payAssetId = acc.id }, label = { Text(acc.nameBn) })
+                        }
+                    }
+                    Text(tr("কোন তহবিল থেকে:", "From Fund:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        funds.forEach { f ->
+                            FilterChip(selected = payFundId == f.id, onClick = { payFundId = f.id }, label = { Text(f.nameBn) })
+                        }
+                    }
+                    Text(tr("মাধ্যম:", "Method:"), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(PaymentMethodCode.CASH, PaymentMethodCode.BANK, PaymentMethodCode.BKASH, PaymentMethodCode.NAGAD).forEach { m ->
+                            FilterChip(selected = payMethod == m, onClick = { payMethod = m }, label = { Text(paymentMethodLabel(m, lang)) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = payAssetId.isNotBlank() && payFundId.isNotBlank() && mosque != null,
+                    onClick = {
+                        vm.payPayroll(
+                            payrollId = run.payrollId,
+                            assetAccountId = payAssetId,
+                            fundId = payFundId,
+                            method = payMethod,
+                            localDate = vm.clock.todayIso(mosque!!.zoneId)
+                        ) { payingRun = null }
+                    }
+                ) { Text(tr("পরিশোধ করুন", "Confirm Pay")) }
+            },
+            dismissButton = { TextButton(onClick = { payingRun = null }) { Text(tr("বাতিল", "Cancel")) } }
         )
     }
 }

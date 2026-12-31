@@ -1,14 +1,19 @@
 package com.example.feature
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppContainer
 import com.example.core.backup.BackupPreview
+import com.example.core.backup.BackupService
 import com.example.core.data.UiPreferences
 import com.example.core.database.*
 import com.example.core.domain.*
 import com.example.core.model.*
+import com.example.core.reporting.ReportSnapshot
+import com.example.core.reporting.ReportType
 import com.example.core.security.ActiveSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,12 +21,13 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 data class AppBootstrapState(
     val loading: Boolean = true,
     val initialized: Boolean = false,
     val mosques: List<MosqueEntity> = emptyList(),
-    val activeUsersForLock: List<AppUserEntity> = emptyList(),
+    val activeUsersForLock: List<LockUserItem> = emptyList(),
     val selectedMosqueForLock: MosqueEntity? = null
 )
 
@@ -32,6 +38,21 @@ data class FinanceDashboardSnapshot(
     val monthIncomeMinor: Long = 0L,
     val monthExpenseMinor: Long = 0L,
     val monthPostedCount: Int = 0
+)
+
+/**
+ * Strictly sanitized immutable projection for the public Mosque Display Board (P2-17).
+ * Never carries financial, donor, member, staff, welfare, or credential fields.
+ */
+data class PublicDisplaySnapshot(
+    val mosqueNameBn: String,
+    val mosqueNameEn: String,
+    val locality: String,
+    val zoneId: String,
+    val logoPath: String,
+    val prayerSchedules: List<PrayerScheduleEntity>,
+    val approvedNotices: List<MosqueNoticeEntity>,
+    val settings: DisplaySettingsEntity
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,20 +78,31 @@ class MihrabViewModel(
     private val _ledgerKindFilter = MutableStateFlow("")
     val ledgerKindFilter: StateFlow<String> = _ledgerKindFilter.asStateFlow()
 
+    private val _ledgerLimit = MutableStateFlow(50)
+    val ledgerLimit: StateFlow<Int> = _ledgerLimit.asStateFlow()
+
+    private val _auditLimit = MutableStateFlow(80)
+
+    private val _reportPreview = MutableStateFlow<ReportSnapshot?>(null)
+    val reportPreview: StateFlow<ReportSnapshot?> = _reportPreview.asStateFlow()
+
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    // Bootstrap state (safe non-sensitive lock metadata: mosque names & active usernames ONLY)
+    @Volatile
+    private var lastBackgroundedMillis: Long = 0L
+
+    // Bootstrap state using minimal LockUserItem DTO (P1-09: zero passwordSalt/passwordHash in UI state)
     val bootstrap: StateFlow<AppBootstrapState> = container.database.mosqueDao().observeMosques()
         .flatMapLatest { mosques ->
             val first = mosques.firstOrNull()
             if (first == null) {
                 flowOf(AppBootstrapState(loading = false, initialized = false))
             } else {
-                container.database.userDao().observeActiveUsers(first.id).map { users ->
+                container.database.userDao().observeLockUsers(first.id).map { users ->
                     AppBootstrapState(
                         loading = false,
                         initialized = true,
@@ -135,7 +167,11 @@ class MihrabViewModel(
             if (s == null || !s.has(Permission.VIEW_FINANCE_AGGREGATE)) {
                 flowOf(PeriodFlowTotals(0L, 0L, 0))
             } else {
-                container.database.accountingDao().observePeriodFlowTotals(s.mosqueId, "$ym-01", "$ym-31")
+                container.database.accountingDao().observePeriodFlowTotals(
+                    s.mosqueId,
+                    MosqueDateValidator.monthStartDate(ym),
+                    MosqueDateValidator.monthEndDate(ym)
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PeriodFlowTotals(0L, 0L, 0))
@@ -162,13 +198,22 @@ class MihrabViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredLedgerEntries: StateFlow<List<JournalEntryEntity>> = combine(
+        session, _ledgerStatusFilter, _ledgerKindFilter, _ledgerSearch, _ledgerLimit
+    ) { s, st, kd, q, lim -> Quint(s, st, kd, q, lim) }
+        .flatMapLatest { (s, st, kd, q, lim) ->
+            if (s == null || !s.has(Permission.VIEW_FINANCE_DETAIL)) flowOf(emptyList())
+            else container.database.accountingDao().observeFilteredEntries(s.mosqueId, st, kd, q.trim(), lim)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredLedgerTotalCount: StateFlow<Int> = combine(
         session, _ledgerStatusFilter, _ledgerKindFilter, _ledgerSearch
     ) { s, st, kd, q -> Quad(s, st, kd, q) }
         .flatMapLatest { (s, st, kd, q) ->
-            if (s == null || !s.has(Permission.VIEW_FINANCE_DETAIL)) flowOf(emptyList())
-            else container.database.accountingDao().observeFilteredEntries(s.mosqueId, st, kd, q.trim(), 250)
+            if (s == null || !s.has(Permission.VIEW_FINANCE_DETAIL)) flowOf(0)
+            else container.database.accountingDao().observeFilteredEntryCount(s.mosqueId, st, kd, q.trim())
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val pendingApprovals: StateFlow<List<JournalEntryEntity>> = session
         .flatMapLatest { s ->
@@ -261,6 +306,32 @@ class MihrabViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val displaySettings: StateFlow<DisplaySettingsEntity?> = session
+        .flatMapLatest { s ->
+            if (s == null || !s.has(Permission.VIEW_WORSHIP)) flowOf(null)
+            else container.database.governanceAndOpsDao().observeDisplaySettings(s.mosqueId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val publicDisplaySnapshot: StateFlow<PublicDisplaySnapshot?> = combine(
+        activeMosque, prayerSchedules, notices, displaySettings
+    ) { m, scheds, nList, cfg ->
+        if (m == null) null
+        else {
+            val locality = listOf(m.upazila, m.district).filter { it.isNotBlank() }.joinToString(", ")
+            PublicDisplaySnapshot(
+                mosqueNameBn = m.nameBn,
+                mosqueNameEn = m.nameEn,
+                locality = locality,
+                zoneId = m.zoneId,
+                logoPath = m.logoPath,
+                prayerSchedules = scheds,
+                approvedNotices = nList.filter { it.status == NoticeStatus.APPROVED && it.showOnDisplay },
+                settings = cfg ?: DisplaySettingsEntity(mosqueId = m.id)
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val assets: StateFlow<List<MosqueAssetEntity>> = session
         .flatMapLatest { s ->
             if (s == null || !s.has(Permission.VIEW_ASSETS_WAQF)) flowOf(emptyList())
@@ -282,25 +353,51 @@ class MihrabViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val auditEvents: StateFlow<List<AuditEventEntity>> = session
-        .flatMapLatest { s ->
+    val auditEvents: StateFlow<List<AuditEventEntity>> = combine(session, _auditLimit) { s, lim -> s to lim }
+        .flatMapLatest { (s, lim) ->
             if (s == null || !s.has(Permission.VIEW_AUDIT_LOG)) flowOf(emptyList())
-            else container.database.governanceAndOpsDao().observeAuditEvents(s.mosqueId, 80)
+            else container.database.governanceAndOpsDao().observeAuditEvents(s.mosqueId, lim)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- UI Preferences ---
+    val auditTotalCount: StateFlow<Int> = session
+        .flatMapLatest { s ->
+            if (s == null || !s.has(Permission.VIEW_AUDIT_LOG)) flowOf(0)
+            else container.database.governanceAndOpsDao().observeAuditEventCount(s.mosqueId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun isModuleEnabled(key: ModuleKey): Boolean = enabledModules.value[key.code] ?: key.defaultEnabled
+
+    // --- UI Preferences & Pagination ---
     fun setLanguage(lang: AppLanguage) = viewModelScope.launch { container.preferences.setLanguage(lang) }
     fun setBanglaDigits(enabled: Boolean) = viewModelScope.launch { container.preferences.setBanglaDigits(enabled) }
     fun setEasyMode(enabled: Boolean) = viewModelScope.launch { container.preferences.setEasyMode(enabled) }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { container.preferences.setThemeMode(mode) }
     fun setSelectedPeriodYm(ym: String) { _selectedPeriodYm.value = ym }
-    fun setLedgerSearch(q: String) { _ledgerSearch.value = q }
-    fun setLedgerStatusFilter(s: String) { _ledgerStatusFilter.value = s }
-    fun setLedgerKindFilter(k: String) { _ledgerKindFilter.value = k }
+    fun setLedgerSearch(q: String) { _ledgerSearch.value = q; _ledgerLimit.value = 50 }
+    fun setLedgerStatusFilter(s: String) { _ledgerStatusFilter.value = s; _ledgerLimit.value = 50 }
+    fun setLedgerKindFilter(k: String) { _ledgerKindFilter.value = k; _ledgerLimit.value = 50 }
+    fun loadMoreLedger() { _ledgerLimit.value = _ledgerLimit.value + 50 }
+    fun loadMoreAudit() { _auditLimit.value = _auditLimit.value + 80 }
 
     fun lockApp() {
+        _reportPreview.value = null
         container.sessionManager.lock()
+    }
+
+    fun onAppBackgrounded() {
+        lastBackgroundedMillis = clock.nowMillis()
+    }
+
+    fun onAppForegrounded() {
+        val bg = lastBackgroundedMillis
+        if (bg <= 0L || session.value == null) return
+        val timeoutMin = activeMosque.value?.inactivityLockMinutes ?: 5
+        if (timeoutMin > 0 && (clock.nowMillis() - bg) >= timeoutMin * 60_000L) {
+            lockApp()
+        }
+        lastBackgroundedMillis = 0L
     }
 
     fun postMessage(msg: String) {
@@ -322,6 +419,21 @@ class MihrabViewModel(
         }
     }
 
+    fun verifyCurrentUserPassword(password: String, onResult: (Boolean) -> Unit) {
+        runAction {
+            val ok = withContext(Dispatchers.IO) { container.authAndSetup.verifyCurrentUserPassword(password) }
+            onResult(ok)
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, onResult: (DomainResult<Unit>) -> Unit) {
+        runAction {
+            val res = withContext(Dispatchers.IO) { safeCall { container.authAndSetup.changePassword(currentPassword, newPassword) } }
+            emitResultFeedback(res, "পাসওয়ার্ড সফলভাবে পরিবর্তিত হয়েছে")
+            onResult(res)
+        }
+    }
+
     // --- Accounting Actions ---
     fun recordTransaction(cmd: RecordTransactionCommand, onResult: (DomainResult<JournalEntryEntity>) -> Unit) {
         runAction {
@@ -334,6 +446,41 @@ class MihrabViewModel(
                 }
                 _snackbarMessage.tryEmit(msg)
             }
+            onResult(res)
+        }
+    }
+
+    fun resubmitReturnedEntry(
+        entryId: String,
+        expectedVersion: Int,
+        amountMinor: Long,
+        localDate: String,
+        primaryAssetAccountId: String,
+        counterAccountId: String,
+        fundId: String,
+        paymentMethod: String,
+        memo: String,
+        referenceNo: String,
+        onResult: (DomainResult<JournalEntryEntity>) -> Unit
+    ) {
+        runAction {
+            val res = withContext(Dispatchers.IO) {
+                safeCall {
+                    container.accounting.resubmitReturnedEntry(
+                        entryId = entryId,
+                        expectedVersion = expectedVersion,
+                        amountMinor = amountMinor,
+                        localDate = localDate,
+                        primaryAssetAccountId = primaryAssetAccountId,
+                        counterAccountId = counterAccountId,
+                        fundId = fundId,
+                        paymentMethod = paymentMethod,
+                        memo = memo,
+                        referenceNo = referenceNo
+                    )
+                }
+            }
+            emitResultFeedback(res, "সংশোধিত লেনদেন পুনরায় দাখিল হয়েছে")
             onResult(res)
         }
     }
@@ -353,7 +500,12 @@ class MihrabViewModel(
             val res = withContext(Dispatchers.IO) {
                 safeCall { container.accounting.reviewJournalEntry(entryId, version, approve, returnForEdit, reason) }
             }
-            emitResultFeedback(res, if (approve) "অনুমোদিত ও খতিয়ানে যুক্ত হয়েছে" else "সিদ্ধান্ত সংরক্ষিত হয়েছে")
+            val msg = when {
+                approve -> "অনুমোদিত ও খতিয়ানে যুক্ত হয়েছে"
+                returnForEdit -> "সংশোধনের জন্য ফেরত পাঠানো হয়েছে"
+                else -> "লেনদেন বাতিল করা হয়েছে"
+            }
+            emitResultFeedback(res, msg)
             if (res is DomainResult.Success) onDone()
         }
     }
@@ -416,13 +568,22 @@ class MihrabViewModel(
         allocations: Map<String, Long>,
         localDate: String,
         memo: String,
+        operationId: String = UUID.randomUUID().toString(),
         onResult: (DomainResult<JournalEntryEntity>) -> Unit
     ) {
         runAction {
             val res = withContext(Dispatchers.IO) {
                 safeCall {
                     container.contributions.collectContribution(
-                        personId, assetAccountId, fundId, paymentMethod, totalPaymentMinor, allocations, localDate, memo
+                        personId = personId,
+                        assetAccountId = assetAccountId,
+                        fundId = fundId,
+                        paymentMethod = paymentMethod,
+                        totalPaymentMinor = totalPaymentMinor,
+                        allocations = allocations,
+                        localDate = localDate,
+                        memo = memo,
+                        operationId = operationId
                     )
                 }
             }
@@ -440,7 +601,7 @@ class MihrabViewModel(
         }
     }
 
-    // --- People, Committee, Staff, Worship, Assets, Welfare ---
+    // --- People, Committee, Staff, Worship, Display, Assets, Welfare ---
     fun savePerson(existingId: String?, nameBn: String, nameEn: String, phone: String, area: String, roles: Set<String>, notes: String, onDone: () -> Unit = {}) {
         runAction {
             val res = withContext(Dispatchers.IO) { safeCall { container.operations.savePerson(existingId, nameBn, nameEn, phone, area, roles, notes) } }
@@ -505,10 +666,11 @@ class MihrabViewModel(
         }
     }
 
-    fun payPayroll(payrollId: String, assetAccountId: String, fundId: String, method: String, localDate: String) {
+    fun payPayroll(payrollId: String, assetAccountId: String, fundId: String, method: String, localDate: String, onDone: () -> Unit = {}) {
         runAction {
             val res = withContext(Dispatchers.IO) { safeCall { container.operations.payPayrollAtomically(payrollId, assetAccountId, fundId, method, localDate) } }
             emitResultFeedback(res, "বেতন পরিশোধ ও খতিয়ানে পোস্ট হয়েছে")
+            if (res is DomainResult.Success) onDone()
         }
     }
 
@@ -535,6 +697,23 @@ class MihrabViewModel(
         }
     }
 
+    fun saveDisplaySettings(
+        template: DisplayTemplate,
+        use24Hour: Boolean,
+        useBanglaDigits: Boolean,
+        noticeDurationSec: Int,
+        darkTheme: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        runAction {
+            val res = withContext(Dispatchers.IO) {
+                safeCall { container.operations.saveDisplaySettings(template, use24Hour, useBanglaDigits, noticeDurationSec, darkTheme) }
+            }
+            emitResultFeedback(res, "ডিসপ্লে বোর্ড সেটিংস সংরক্ষিত হয়েছে")
+            if (res is DomainResult.Success) onDone()
+        }
+    }
+
     fun saveAsset(code: String, name: String, category: String, location: String, qty: Int, condition: String, custodian: String, onDone: () -> Unit = {}) {
         runAction {
             val res = withContext(Dispatchers.IO) { safeCall { container.operations.saveAsset(code, name, category, location, qty, condition, custodian) } }
@@ -551,10 +730,19 @@ class MihrabViewModel(
         }
     }
 
-    fun disburseWelfare(caseId: String, approvedMinor: Long, assetAccountId: String, fundId: String, localDate: String) {
+    fun approveWelfare(caseId: String, approvedMinor: Long, fundId: String, onDone: () -> Unit = {}) {
+        runAction {
+            val res = withContext(Dispatchers.IO) { safeCall { container.operations.approveWelfareCase(caseId, approvedMinor, fundId) } }
+            emitResultFeedback(res, "কল্যাণ আবেদন অনুমোদিত হয়েছে")
+            if (res is DomainResult.Success) onDone()
+        }
+    }
+
+    fun disburseWelfare(caseId: String, approvedMinor: Long, assetAccountId: String, fundId: String, localDate: String, onDone: () -> Unit = {}) {
         runAction {
             val res = withContext(Dispatchers.IO) { safeCall { container.operations.disburseWelfareCase(caseId, approvedMinor, assetAccountId, fundId, localDate) } }
             emitResultFeedback(res, "সহায়তা বিতরণ ও খতিয়ানে পোস্ট হয়েছে")
+            if (res is DomainResult.Success) onDone()
         }
     }
 
@@ -575,16 +763,45 @@ class MihrabViewModel(
     }
 
     fun updateMosqueSettings(
-        nameBn: String, nameEn: String, district: String, upazila: String, address: String,
-        regRef: String, makerChecker: Boolean, thresholdMinor: Long
+        nameBn: String,
+        nameEn: String,
+        district: String,
+        upazila: String,
+        address: String,
+        regRef: String,
+        makerChecker: Boolean,
+        thresholdMinor: Long,
+        contactPhone: String = "",
+        establishedYear: String = "",
+        inactivityLockMinutes: Int = 5
     ) {
         runAction {
             val res = withContext(Dispatchers.IO) {
                 safeCall {
-                    container.authAndSetup.updateMosqueSettings(nameBn, nameEn, district, upazila, address, regRef, makerChecker, thresholdMinor)
+                    container.authAndSetup.updateMosqueSettings(
+                        nameBn = nameBn,
+                        nameEn = nameEn,
+                        district = district,
+                        upazila = upazila,
+                        address = address,
+                        registrationRef = regRef,
+                        makerCheckerEnabled = makerChecker,
+                        approvalThresholdMinor = thresholdMinor,
+                        contactPhone = contactPhone,
+                        establishedYear = establishedYear,
+                        inactivityLockMinutes = inactivityLockMinutes
+                    )
                 }
             }
             emitResultFeedback(res, "মসজিদ প্রোফাইল ও নীতি সংরক্ষিত হয়েছে")
+        }
+    }
+
+    fun updateMosqueLogoPath(logoPath: String, onDone: () -> Unit = {}) {
+        runAction {
+            val res = withContext(Dispatchers.IO) { safeCall { container.authAndSetup.updateMosqueLogoPath(logoPath) } }
+            emitResultFeedback(res, if (logoPath.isBlank()) "মসজিদের ছবি সরানো হয়েছে" else "মসজিদের ছবি হালনাগাদ হয়েছে")
+            if (res is DomainResult.Success) onDone()
         }
     }
 
@@ -595,7 +812,7 @@ class MihrabViewModel(
         }
     }
 
-    // --- Backup & Restore ---
+    // --- Backup & Restore (SAF off-main-thread streaming & guarded overwrite: P0-03, P1-10) ---
     fun buildEncryptedBackup(passphrase: String, onReady: (DomainResult<ByteArray>) -> Unit) {
         runAction {
             val res = withContext(Dispatchers.IO) { safeCall { container.backup.createEncryptedBackup(passphrase) } }
@@ -603,10 +820,47 @@ class MihrabViewModel(
         }
     }
 
-    fun markBackupExported(fileName: String) {
-        viewModelScope.launch {
-            container.preferences.recordBackupExported(clock.nowMillis(), fileName)
-            _snackbarMessage.tryEmit("এনক্রিপ্টেড ব্যাকআপ সংরক্ষিত হয়েছে: $fileName")
+    fun writeBackupToUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        bytes: ByteArray,
+        fileName: String,
+        onResult: (DomainResult<Unit>) -> Unit
+    ) {
+        runAction {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: return@withContext DomainResult.Failure("ফাইল খোলা যায়নি", "Unable to open output stream")
+                    container.preferences.recordBackupExported(clock.nowMillis(), fileName)
+                    DomainResult.Success(Unit)
+                } catch (e: Exception) {
+                    DomainResult.Failure("ব্যাকআপ লেখা যায়নি: ${e.message ?: ""}", e.message ?: "Write failed")
+                }
+            }
+            emitResultFeedback(res, "এনক্রিপ্টেড ব্যাকআপ সংরক্ষিত হয়েছে: $fileName")
+            onResult(res)
+        }
+    }
+
+    fun readBackupUriSafely(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        onResult: (DomainResult<ByteArray>) -> Unit
+    ) {
+        runAction {
+            val res: DomainResult<ByteArray> = withContext(Dispatchers.IO) {
+                try {
+                    val stream = contentResolver.openInputStream(uri)
+                        ?: return@withContext DomainResult.Failure("ফাইল পড়া যায়নি", "Unable to open input stream")
+                    DomainResult.Success(stream.use { BackupService.readBoundedBytes(it) })
+                } catch (e: Exception) {
+                    DomainResult.Failure("ব্যাকআপ ফাইল পড়া যায়নি: ${e.message ?: ""}", e.message ?: "Read failed")
+                }
+            }
+            onResult(res)
         }
     }
 
@@ -617,55 +871,104 @@ class MihrabViewModel(
         }
     }
 
-    fun restoreBackupBytes(bytes: ByteArray, passphrase: String, fileName: String, onResult: (DomainResult<BackupPreview>) -> Unit) {
+    fun restoreBackupBytes(
+        bytes: ByteArray,
+        passphrase: String,
+        fileName: String,
+        confirmReplaceExisting: Boolean = false,
+        adminPassword: String? = null,
+        onResult: (DomainResult<BackupPreview>) -> Unit
+    ) {
         runAction {
-            val res = withContext(Dispatchers.IO) { container.backup.restoreBackup(bytes, passphrase, fileName) }
+            val res = withContext(Dispatchers.IO) {
+                container.backup.restoreBackup(
+                    bytes = bytes,
+                    passphrase = passphrase,
+                    fileName = fileName,
+                    confirmReplaceExisting = confirmReplaceExisting,
+                    adminPassword = adminPassword
+                )
+            }
             if (res is DomainResult.Success) {
+                _reportPreview.value = null
                 _snackbarMessage.tryEmit("ব্যাকআপ পুনরুদ্ধার সম্পন্ন — নিরাপত্তার জন্য পুনরায় লগইন করুন")
             }
             onResult(res)
         }
     }
 
-    // --- Reports Export ---
-    fun generateMonthlyPdf(onReady: (File) -> Unit) {
-        val m = activeMosque.value ?: return
+    // --- Report Studio & Period-Bounded RBAC-Checked Exports (P0-01 & P0-04) ---
+    fun loadReportPreview(reportType: ReportType, startDate: String, endDate: String, periodLabel: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                safeCall { container.reportService.buildReportSnapshot(reportType, startDate, endDate, periodLabel) }
+            }
+            when (res) {
+                is DomainResult.Success -> _reportPreview.value = res.data
+                is DomainResult.Failure -> {
+                    _reportPreview.value = null
+                    _snackbarMessage.tryEmit(res.message(preferences.value.language))
+                }
+            }
+        }
+    }
+
+    fun exportStudioPdf(
+        reportType: ReportType,
+        startDate: String,
+        endDate: String,
+        periodLabel: String,
+        onReady: (File) -> Unit
+    ) {
         val prefs = preferences.value
         runAction {
-            val file = withContext(Dispatchers.IO) {
-                container.reportExporter.exportMonthlyStatementPdf(
-                    mosque = m,
-                    periodLabel = clock.formatYearMonthDisplay(selectedPeriodYm.value, prefs.language, prefs.useBanglaDigits),
-                    accountBalances = accountBalances.value,
-                    fundBalances = fundBalances.value,
-                    recentEntries = container.database.accountingDao().getAllJournalEntries(m.id).reversed(),
-                    lang = prefs.language,
-                    useBanglaDigits = prefs.useBanglaDigits
-                )
+            val res = withContext(Dispatchers.IO) {
+                safeCall {
+                    container.reportService.exportReportPdf(
+                        reportType = reportType,
+                        startDate = startDate,
+                        endDate = endDate,
+                        periodLabel = periodLabel,
+                        lang = prefs.language,
+                        useBanglaDigits = prefs.useBanglaDigits
+                    )
+                }
             }
-            onReady(file)
+            when (res) {
+                is DomainResult.Success -> onReady(res.data)
+                is DomainResult.Failure -> _snackbarMessage.tryEmit(res.message(prefs.language))
+            }
+        }
+    }
+
+    fun exportStudioCsv(
+        startDate: String,
+        endDate: String,
+        periodLabel: String,
+        onReady: (File) -> Unit
+    ) {
+        val prefs = preferences.value
+        runAction {
+            val res = withContext(Dispatchers.IO) {
+                safeCall { container.reportService.exportPeriodCsv(startDate, endDate, periodLabel) }
+            }
+            when (res) {
+                is DomainResult.Success -> onReady(res.data)
+                is DomainResult.Failure -> _snackbarMessage.tryEmit(res.message(prefs.language))
+            }
         }
     }
 
     fun generateReceiptPdf(entry: JournalEntryEntity, onReady: (File) -> Unit) {
-        val m = activeMosque.value ?: return
         val prefs = preferences.value
         runAction {
-            val file = withContext(Dispatchers.IO) {
-                container.reportExporter.exportReceiptPdf(m, entry, prefs.language, prefs.useBanglaDigits)
+            val res = withContext(Dispatchers.IO) {
+                safeCall { container.reportService.exportReceiptPdf(entry.id, prefs.language, prefs.useBanglaDigits) }
             }
-            onReady(file)
-        }
-    }
-
-    fun generateLedgerCsv(onReady: (File) -> Unit) {
-        val m = activeMosque.value ?: return
-        runAction {
-            val file = withContext(Dispatchers.IO) {
-                val all = container.database.accountingDao().getAllJournalEntries(m.id).reversed()
-                container.reportExporter.exportLedgerCsv(m, all)
+            when (res) {
+                is DomainResult.Success -> onReady(res.data)
+                is DomainResult.Failure -> _snackbarMessage.tryEmit(res.message(prefs.language))
             }
-            onReady(file)
         }
     }
 
@@ -715,6 +1018,7 @@ class MihrabViewModel(
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

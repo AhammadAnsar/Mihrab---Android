@@ -68,10 +68,14 @@ class AuthAndSetupService(
             return DomainResult.Failure("প্রারম্ভিক জের ঋণাত্মক হতে পারে না", "Opening balance cannot be negative")
         }
 
+        val today = cmd.openingDateIso?.takeIf { it.isNotBlank() } ?: clock.todayIso(cmd.zoneId)
+        if (!MosqueDateValidator.isValidIsoDate(today)) {
+            return DomainResult.Failure("প্রারম্ভিক তারিখ সঠিক নয়", "Invalid opening balance date")
+        }
+
         val now = clock.nowMillis()
         val mosqueId = UUID.randomUUID().toString()
         val ownerId = UUID.randomUUID().toString()
-        val today = cmd.openingDateIso?.takeIf { it.length == 10 } ?: clock.todayIso(cmd.zoneId)
         val year = today.substring(0, 4)
 
         val hashed = PasswordHasher.hashPassword(cmd.ownerPassword.toCharArray())
@@ -107,6 +111,18 @@ class AuthAndSetupService(
                 )
             }
 
+            db.governanceAndOpsDao().upsertDisplaySettings(
+                DisplaySettingsEntity(
+                    mosqueId = mosqueId,
+                    templateCode = DisplayTemplate.SANCTUARY_BOARD.code,
+                    use24Hour = false,
+                    useBanglaDigits = true,
+                    noticeDurationSec = 10,
+                    darkTheme = true,
+                    updatedAt = now
+                )
+            )
+
             val owner = AppUserEntity(
                 id = ownerId,
                 mosqueId = mosqueId,
@@ -122,7 +138,6 @@ class AuthAndSetupService(
             )
             db.userDao().insertUser(owner)
 
-            // Reference Chart of Accounts (reviewed at setup, zero fake operational data)
             val cashAccountId = UUID.randomUUID().toString()
             val bankAccountId = UUID.randomUUID().toString()
             val mobileAccountId = UUID.randomUUID().toString()
@@ -145,7 +160,6 @@ class AuthAndSetupService(
             )
             defaultAccounts.forEach { db.accountingDao().insertAccount(it) }
 
-            // Reference Funds
             val generalFundId = UUID.randomUUID().toString()
             val defaultFunds = listOf(
                 FundEntity(generalFundId, mosqueId, "GEN", "সাধারণ তহবিল", "General Fund", restricted = false, allowedPurpose = "সকল বৈধ মসজিদ পরিচালনা ব্যয়"),
@@ -155,20 +169,18 @@ class AuthAndSetupService(
             )
             defaultFunds.forEach { db.accountingDao().insertFund(it) }
 
-            // Initial Fiscal Period (full calendar year containing today)
             val periodId = UUID.randomUUID().toString()
             db.accountingDao().insertFiscalPeriod(
                 FiscalPeriodEntity(
                     id = periodId,
                     mosqueId = mosqueId,
-                    label = "$year",
+                    label = year,
                     startDate = "$year-01-01",
                     endDate = "$year-12-31",
                     status = "OPEN"
                 )
             )
 
-            // Balanced Opening Entry ONLY if user explicitly entered opening cash or bank balance (NEVER counted as income!)
             val openingTotal = MoneyMath.checkedAdd(cmd.openingCashMinor, cmd.openingBankMinor)
             if (openingTotal > 0L) {
                 val entryId = UUID.randomUUID().toString()
@@ -331,6 +343,70 @@ class AuthAndSetupService(
         return DomainResult.Success(session)
     }
 
+    /**
+     * Verifies the currently signed-in user's password for sensitive actions (restore, TV exit, password change).
+     */
+    suspend fun verifyCurrentUserPassword(password: String): Boolean {
+        val actor = sessionManager.current() ?: return false
+        val user = db.userDao().getUserById(actor.userId) ?: return false
+        if (!user.active || user.mosqueId != actor.mosqueId) return false
+        return PasswordHasher.verifyPassword(
+            password = password.toCharArray(),
+            saltHex = user.passwordSalt,
+            expectedHashHex = user.passwordHash,
+            iterations = user.kdfIterations
+        )
+    }
+
+    /**
+     * Authenticated self-service password rotation with PBKDF2-HMAC-SHA256 re-salting (P1-09).
+     */
+    suspend fun changePassword(currentPassword: String, newPassword: String): DomainResult<Unit> {
+        val actor = sessionManager.requireActive()
+        if (newPassword.length < 6) {
+            return DomainResult.Failure("নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে", "New password must be at least 6 characters")
+        }
+        val user = db.userDao().getUserById(actor.userId)
+            ?: return DomainResult.Failure("ব্যবহারকারী পাওয়া যায়নি", "User not found")
+        val ok = PasswordHasher.verifyPassword(
+            password = currentPassword.toCharArray(),
+            saltHex = user.passwordSalt,
+            expectedHashHex = user.passwordHash,
+            iterations = user.kdfIterations
+        )
+        if (!ok) {
+            return DomainResult.Failure("বর্তমান পাসওয়ার্ড সঠিক নয়", "Current password is incorrect", "AUTH_FAILED")
+        }
+        val hashed = PasswordHasher.hashPassword(newPassword.toCharArray())
+        val now = clock.nowMillis()
+        db.withTransaction {
+            db.userDao().updateUser(
+                user.copy(
+                    passwordSalt = hashed.saltHex,
+                    passwordHash = hashed.hashHex,
+                    kdfIterations = hashed.iterations,
+                    failedAttempts = 0,
+                    lockedUntilMillis = 0L
+                )
+            )
+            db.governanceAndOpsDao().insertAuditEvent(
+                AuditEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    actionType = "PASSWORD_CHANGED",
+                    entityType = "USER",
+                    entityId = actor.userId,
+                    summary = "${actor.displayName} নিজের পাসওয়ার্ড পরিবর্তন করেছেন",
+                    createdAt = now
+                )
+            )
+        }
+        prefs.recordLocalCommit(now)
+        return DomainResult.Success(Unit)
+    }
+
     suspend fun createLocalUser(
         displayName: String,
         username: String,
@@ -424,7 +500,10 @@ class AuthAndSetupService(
         address: String,
         registrationRef: String,
         makerCheckerEnabled: Boolean,
-        approvalThresholdMinor: Long
+        approvalThresholdMinor: Long,
+        contactPhone: String = "",
+        establishedYear: String = "",
+        inactivityLockMinutes: Int = 5
     ): DomainResult<Unit> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_USERS_SETTINGS)
@@ -440,6 +519,9 @@ class AuthAndSetupService(
                     upazila = upazila.trim(),
                     address = address.trim(),
                     registrationRef = registrationRef.trim(),
+                    contactPhone = contactPhone.trim(),
+                    establishedYear = establishedYear.trim(),
+                    inactivityLockMinutes = inactivityLockMinutes.coerceIn(0, 60),
                     makerCheckerEnabled = makerCheckerEnabled,
                     soloMode = !makerCheckerEnabled,
                     approvalThresholdMinor = approvalThresholdMinor.coerceAtLeast(0L)
@@ -463,9 +545,38 @@ class AuthAndSetupService(
         return DomainResult.Success(Unit)
     }
 
+    suspend fun updateMosqueLogoPath(logoPath: String): DomainResult<Unit> {
+        val actor = sessionManager.requireActive()
+        actor.require(Permission.MANAGE_USERS_SETTINGS)
+        val mosque = db.mosqueDao().getMosqueById(actor.mosqueId)
+            ?: return DomainResult.Failure("মসজিদ পাওয়া যায়নি", "Mosque not found")
+        val now = clock.nowMillis()
+        db.withTransaction {
+            db.mosqueDao().updateMosque(mosque.copy(logoPath = logoPath.trim()))
+            db.governanceAndOpsDao().insertAuditEvent(
+                AuditEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    actionType = "MOSQUE_LOGO_UPDATED",
+                    entityType = "MOSQUE",
+                    entityId = actor.mosqueId,
+                    summary = if (logoPath.isBlank()) "মসজিদের ছবি সরানো হয়েছে" else "মসজিদের প্রোফাইল ছবি হালনাগাদ হয়েছে",
+                    createdAt = now
+                )
+            )
+        }
+        prefs.recordLocalCommit(now)
+        return DomainResult.Success(Unit)
+    }
+
     suspend fun setModuleEnabled(moduleKey: ModuleKey, enabled: Boolean): DomainResult<Unit> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_USERS_SETTINGS)
+        if (moduleKey == ModuleKey.FINANCE && !enabled) {
+            return DomainResult.Failure("মূল হিসাব মডিউল নিষ্ক্রিয় করা যাবে না", "Core finance module cannot be disabled")
+        }
         val now = clock.nowMillis()
         db.mosqueDao().upsertModule(
             EnabledModuleEntity(

@@ -44,13 +44,72 @@ class AccountingService(
     private val clock: MosqueClock
 ) {
     /**
+     * Enforces module toggle policy at the domain layer (P1-08).
+     */
+    internal suspend fun isModuleEnabled(mosqueId: String, moduleKey: ModuleKey): Boolean {
+        val row = db.mosqueDao().getEnabledModules(mosqueId).firstOrNull { it.moduleKey == moduleKey.code }
+        return row?.enabled ?: moduleKey.defaultEnabled
+    }
+
+    /**
+     * Validates that the account types strictly match the accounting intent of `kind` (P0-05).
+     */
+    internal fun validateAccountTypesForKind(
+        kind: String,
+        primaryAcc: AccountEntity,
+        counterAcc: AccountEntity
+    ): DomainResult.Failure? {
+        if (primaryAcc.type != AccountType.ASSET) {
+            return DomainResult.Failure(
+                "নগদ, ব্যাংক বা ওয়ালেট (সম্পদ) হিসাব নির্বাচন করুন",
+                "Primary payment account must be an ASSET account",
+                "INVALID_ACCOUNT_TYPE"
+            )
+        }
+        return when (kind) {
+            JournalKind.DONATION, JournalKind.CONTRIBUTION, JournalKind.CASHBOX -> {
+                if (counterAcc.type != AccountType.INCOME) {
+                    DomainResult.Failure(
+                        "আয় খাতের জন্য সঠিক আয় (INCOME) হিসাব নির্বাচন করুন",
+                        "Counter account for income must be of type INCOME",
+                        "INVALID_ACCOUNT_TYPE"
+                    )
+                } else null
+            }
+            JournalKind.EXPENSE, JournalKind.PAYROLL, JournalKind.WELFARE_DISBURSEMENT -> {
+                if (counterAcc.type != AccountType.EXPENSE) {
+                    DomainResult.Failure(
+                        "ব্যয়ের জন্য সঠিক ব্যয় (EXPENSE) হিসাব নির্বাচন করুন",
+                        "Counter account for expense must be of type EXPENSE",
+                        "INVALID_ACCOUNT_TYPE"
+                    )
+                } else null
+            }
+            JournalKind.TRANSFER -> {
+                if (counterAcc.type != AccountType.ASSET || primaryAcc.id == counterAcc.id) {
+                    DomainResult.Failure(
+                        "ট্রান্সফারের জন্য দুটি ভিন্ন সম্পদ (নগদ/ব্যাংক/ওয়ালেট) হিসাব নির্বাচন করুন",
+                        "Transfer requires two distinct ASSET accounts",
+                        "INVALID_ACCOUNT_TYPE"
+                    )
+                } else null
+            }
+            else -> DomainResult.Failure("অসমর্থিত লেনদেনের ধরন", "Unsupported journal kind: $kind", "INVALID_KIND")
+        }
+    }
+
+    /**
      * Records Donation, Expense, or Contra Transfer using strict double-entry validation,
-     * operationId+payloadHash idempotency, maker-checker policy, and atomic receipt numbering.
+     * AccountType pairing, calendar date validation, operationId+payloadHash idempotency,
+     * maker-checker policy, and atomic receipt numbering.
      */
     suspend fun recordTransaction(cmd: RecordTransactionCommand): DomainResult<JournalEntryEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.DRAFT_FINANCE)
 
+        if (!MosqueDateValidator.isValidIsoDate(cmd.localDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন (YYYY-MM-DD)", "Invalid calendar date: ${cmd.localDate}", "INVALID_DATE")
+        }
         if (cmd.amountMinor <= 0L || cmd.amountMinor > MoneyMath.MAX_SAFE_MINOR) {
             return DomainResult.Failure("সঠিক ধনাত্মক টাকার অঙ্ক দিন", "Please enter a valid positive amount")
         }
@@ -58,15 +117,16 @@ class AccountingService(
         if (cleanMemo.isEmpty()) {
             return DomainResult.Failure("লেনদেনের সংক্ষিপ্ত বিবরণ লিখুন", "Please enter a brief description")
         }
-        if (cmd.kind == JournalKind.TRANSFER && cmd.primaryAssetAccountId == cmd.counterAccountId) {
-            return DomainResult.Failure("উৎস ও গন্তব্য হিসাব ভিন্ন হতে হবে", "Source and destination accounts must differ")
-        }
 
         val payloadSignature = "${cmd.kind}|${cmd.amountMinor}|${cmd.localDate}|${cmd.primaryAssetAccountId}|${cmd.counterAccountId}|${cmd.fundId}|${cmd.paymentMethod}|${cmd.personId.orEmpty()}|$cleanMemo"
         val payloadHash = PasswordHasher.sha256Hex(payloadSignature)
         val now = clock.nowMillis()
 
         val result = db.withTransaction {
+            if (!isModuleEnabled(actor.mosqueId, ModuleKey.FINANCE)) {
+                return@withTransaction DomainResult.Failure("হিসাব মডিউল নিষ্ক্রিয় রয়েছে", "Finance module is disabled", "MODULE_DISABLED")
+            }
+
             val existing = db.accountingDao().findByOperationId(actor.mosqueId, cmd.operationId)
             if (existing != null) {
                 return@withTransaction if (existing.payloadHash == payloadHash) {
@@ -92,6 +152,7 @@ class AccountingService(
             if (fund == null || !fund.active) {
                 return@withTransaction DomainResult.Failure("সক্রিয় তহবিল নির্বাচন করুন", "Selected fund is inactive or invalid")
             }
+            validateAccountTypesForKind(cmd.kind, primaryAcc, counterAcc)?.let { return@withTransaction it }
 
             // Enforce restricted fund balance check on Expense
             if (cmd.kind == JournalKind.EXPENSE && fund.restricted) {
@@ -194,25 +255,175 @@ class AccountingService(
     }
 
     /**
-     * Records a Friday / Event donation box denomination count and atomically links one journal entry.
+     * Edits and resubmits a RETURNED journal entry with version concurrency check (P1-15).
+     * Never mutates a POSTED entry.
+     */
+    suspend fun resubmitReturnedEntry(
+        entryId: String,
+        expectedVersion: Int,
+        amountMinor: Long,
+        localDate: String,
+        primaryAssetAccountId: String,
+        counterAccountId: String,
+        fundId: String,
+        paymentMethod: String,
+        memo: String,
+        referenceNo: String
+    ): DomainResult<JournalEntryEntity> {
+        val actor = sessionManager.requireActive()
+        actor.require(Permission.DRAFT_FINANCE)
+
+        if (!MosqueDateValidator.isValidIsoDate(localDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন", "Invalid date: $localDate", "INVALID_DATE")
+        }
+        if (amountMinor <= 0L || amountMinor > MoneyMath.MAX_SAFE_MINOR) {
+            return DomainResult.Failure("সঠিক ধনাত্মক টাকার অঙ্ক দিন", "Enter a valid positive amount")
+        }
+        val cleanMemo = memo.trim()
+        if (cleanMemo.isEmpty()) {
+            return DomainResult.Failure("লেনদেনের বিবরণ লিখুন", "Description is required")
+        }
+
+        val now = clock.nowMillis()
+        val result = db.withTransaction {
+            val mosque = db.mosqueDao().getMosqueById(actor.mosqueId)
+                ?: return@withTransaction DomainResult.Failure("মসজিদ পাওয়া যায়নি", "Mosque not found")
+            val entry = db.accountingDao().getEntryById(actor.mosqueId, entryId)
+                ?: return@withTransaction DomainResult.Failure("লেনদেন পাওয়া যায়নি", "Entry not found")
+
+            if (entry.status != JournalStatus.RETURNED) {
+                return@withTransaction DomainResult.Failure("শুধুমাত্র সংশোধনের জন্য ফেরত লেনদেন সম্পাদনা করা যায়", "Only RETURNED entries can be edited and resubmitted")
+            }
+            if (entry.version != expectedVersion) {
+                return@withTransaction DomainResult.Failure("লেনদেনটি ইতিমধ্যে পরিবর্তিত হয়েছে", "Stale version conflict", "STALE_VERSION")
+            }
+            if (entry.createdByUserId != actor.userId && actor.role != RoleCode.OWNER_ADMIN) {
+                return@withTransaction DomainResult.Failure("শুধুমাত্র মূল দাখিলকারী বা অ্যাডমিন সংশোধন করতে পারবেন", "Only the creator or Owner/Admin can resubmit")
+            }
+
+            val period = ensureOpenPeriod(actor.mosqueId, localDate)
+                ?: return@withTransaction DomainResult.Failure("এই তারিখের হিসাবকাল বন্ধ করা হয়েছে", "Fiscal period is closed", "PERIOD_CLOSED")
+            val primaryAcc = db.accountingDao().getAccount(actor.mosqueId, primaryAssetAccountId)
+            val counterAcc = db.accountingDao().getAccount(actor.mosqueId, counterAccountId)
+            val fund = db.accountingDao().getFund(actor.mosqueId, fundId)
+            if (primaryAcc == null || !primaryAcc.active || counterAcc == null || !counterAcc.active || fund == null || !fund.active) {
+                return@withTransaction DomainResult.Failure("সক্রিয় হিসাব ও তহবিল নির্বাচন করুন", "Select active accounts and fund")
+            }
+            validateAccountTypesForKind(entry.kind, primaryAcc, counterAcc)?.let { return@withTransaction it }
+
+            if (entry.kind == JournalKind.EXPENSE && fund.restricted) {
+                val available = db.accountingDao().getFundBalance(actor.mosqueId, fund.id)?.netResourceMinor ?: 0L
+                if (amountMinor > available) {
+                    return@withTransaction DomainResult.Failure(
+                        "সংরক্ষিত তহবিলে (${fund.nameBn}) পর্যাপ্ত স্থিতি নেই",
+                        "Insufficient balance in restricted fund (${fund.nameEn})",
+                        "INSUFFICIENT_FUND"
+                    )
+                }
+            }
+
+            val newLines = buildDoubleEntryLines(
+                entryId = entry.id,
+                mosqueId = actor.mosqueId,
+                kind = entry.kind,
+                amountMinor = amountMinor,
+                primaryAssetAccountId = primaryAcc.id,
+                counterAccountId = counterAcc.id,
+                fundId = fund.id,
+                memo = cleanMemo
+            )
+            validateBalancedLines(newLines)
+
+            val needsApproval = !actor.has(Permission.POST_FINANCE) ||
+                (mosque.makerCheckerEnabled && entry.kind == JournalKind.EXPENSE && amountMinor >= mosque.approvalThresholdMinor)
+            val newStatus = if (needsApproval) JournalStatus.SUBMITTED else JournalStatus.POSTED
+            val receiptNo = if (newStatus == JournalStatus.POSTED) {
+                val prefix = when (entry.kind) {
+                    JournalKind.EXPENSE -> "VCHR"
+                    JournalKind.TRANSFER -> "TRNS"
+                    else -> "RCPT"
+                }
+                allocateReceiptNumber(actor.mosqueId, prefix, localDate)
+            } else null
+
+            val updated = entry.copy(
+                periodId = period.id,
+                localDate = localDate,
+                status = newStatus,
+                version = entry.version + 1,
+                memo = cleanMemo,
+                referenceNo = referenceNo.trim(),
+                paymentMethod = paymentMethod,
+                totalAmountMinor = amountMinor,
+                payloadHash = PasswordHasher.sha256Hex("RESUBMIT|${entry.id}|${entry.version + 1}|$amountMinor|$localDate|$cleanMemo"),
+                approvedByUserId = if (newStatus == JournalStatus.POSTED) actor.userId else null,
+                postedAt = if (newStatus == JournalStatus.POSTED) now else null,
+                receiptNo = receiptNo,
+                rejectionReason = null
+            )
+
+            db.accountingDao().deleteLinesForUnpostedEntry(actor.mosqueId, entry.id)
+            db.accountingDao().updateJournalEntry(updated)
+            db.accountingDao().insertJournalLines(newLines)
+            db.accountingDao().insertApprovalRecord(
+                ApprovalRecordEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    entryId = entry.id,
+                    entryVersion = updated.version,
+                    action = "RESUBMIT",
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    reason = "সংশোধন করে পুনরায় দাখিল",
+                    createdAt = now
+                )
+            )
+            db.governanceAndOpsDao().insertAuditEvent(
+                AuditEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    actionType = "JOURNAL_RESUBMITTED",
+                    entityType = "JOURNAL_ENTRY",
+                    entityId = entry.id,
+                    summary = "ফেরত লেনদেন সংশোধন ও পুনঃদাখিল: $cleanMemo (${MoneyMath.formatMoney(amountMinor, mosque.currencyCode)})",
+                    createdAt = now
+                )
+            )
+            DomainResult.Success(updated)
+        }
+        if (result is DomainResult.Success) prefs.recordLocalCommit(now)
+        return result
+    }
+
+    /**
+     * Records a Friday / Event donation box denomination count, writes normalized denomination rows (P1-14),
+     * enforces module policy (P1-08), and atomically links one balanced journal entry.
      */
     suspend fun recordCashboxCollection(cmd: CashboxCountCommand): DomainResult<CashboxCollectionEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.COUNT_CASHBOX)
+
+        if (!MosqueDateValidator.isValidIsoDate(cmd.collectionDate)) {
+            return DomainResult.Failure("সঠিক সংগ্রহের তারিখ দিন", "Invalid collection date", "INVALID_DATE")
+        }
 
         val cleanBox = cmd.boxName.trim().ifEmpty { "মূল দানবাক্স" }
         val cleanCounter = cmd.countedByName.trim().ifEmpty { actor.displayName }
 
         var totalMinor = 0L
         val denomJson = JSONObject()
+        val positiveDenoms = mutableListOf<Triple<Long, Int, Long>>()
         cmd.denominationsCount.forEach { (denomMinor, qty) ->
-            if (qty < 0) {
-                return DomainResult.Failure("নোটের সংখ্যা ঋণাত্মক হতে পারে না", "Denomination count cannot be negative")
+            if (denomMinor <= 0L || qty < 0) {
+                return DomainResult.Failure("নোটের মান ও সংখ্যা সঠিক হতে হবে", "Denomination value and count must be valid")
             }
             if (qty > 0) {
                 val lineTotal = MoneyMath.checkedMultiply(denomMinor, qty)
                 totalMinor = MoneyMath.checkedAdd(totalMinor, lineTotal)
                 denomJson.put(denomMinor.toString(), qty)
+                positiveDenoms.add(Triple(denomMinor, qty, lineTotal))
             }
         }
         if (totalMinor <= 0L) {
@@ -220,9 +431,13 @@ class AccountingService(
         }
 
         val now = clock.nowMillis()
-        val payloadHash = PasswordHasher.sha256Hex("CASHBOX|$cleanBox|${cmd.collectionDate}|$totalMinor|${denomJson}")
+        val payloadHash = PasswordHasher.sha256Hex("CASHBOX|$cleanBox|${cmd.collectionDate}|$totalMinor|$denomJson")
 
         val result = db.withTransaction {
+            if (!isModuleEnabled(actor.mosqueId, ModuleKey.CASHBOX)) {
+                return@withTransaction DomainResult.Failure("দানবাক্স মডিউল নিষ্ক্রিয় রয়েছে", "Cashbox module is disabled", "MODULE_DISABLED")
+            }
+
             val existing = db.accountingDao().findByOperationId(actor.mosqueId, cmd.operationId)
             if (existing != null) {
                 val existingBox = db.accountingDao().getAllCashboxCollections(actor.mosqueId)
@@ -235,14 +450,19 @@ class AccountingService(
             val period = ensureOpenPeriod(actor.mosqueId, cmd.collectionDate)
                 ?: return@withTransaction DomainResult.Failure("এই হিসাবকাল বন্ধ আছে", "Fiscal period is closed")
 
+            // P0-05: No silent fallback to unrelated account — require active 4003 INCOME account
             val cashboxIncomeAccount = db.accountingDao().getAccountByCode(actor.mosqueId, "4003")
-                ?: db.accountingDao().getAllAccounts(actor.mosqueId).firstOrNull { it.type == AccountType.INCOME && it.active }
-                ?: return@withTransaction DomainResult.Failure("দানবাক্স আয় হিসাব পাওয়া যায়নি", "Cashbox income account not found")
+                ?.takeIf { it.active && it.type == AccountType.INCOME }
+                ?: return@withTransaction DomainResult.Failure(
+                    "সক্রিয় দানবাক্স আয় হিসাব (কোড 4003) পাওয়া যায়নি",
+                    "Active Donation Box Income account (4003) is required",
+                    "MISSING_ACCOUNT"
+                )
 
             val destAsset = db.accountingDao().getAccount(actor.mosqueId, cmd.destinationAssetAccountId)
             val fund = db.accountingDao().getFund(actor.mosqueId, cmd.fundId)
-            if (destAsset == null || !destAsset.active || fund == null || !fund.active) {
-                return@withTransaction DomainResult.Failure("সঠিক হিসাব ও তহবিল নির্বাচন করুন", "Select valid account and fund")
+            if (destAsset == null || !destAsset.active || destAsset.type != AccountType.ASSET || fund == null || !fund.active) {
+                return@withTransaction DomainResult.Failure("সঠিক সক্রিয় সম্পদ হিসাব ও তহবিল নির্বাচন করুন", "Select valid active asset account and fund", "INVALID_ACCOUNT_TYPE")
             }
 
             val canDirectPost = actor.has(Permission.POST_FINANCE) && !mosque.makerCheckerEnabled
@@ -283,8 +503,9 @@ class AccountingService(
             db.accountingDao().insertJournalEntry(entry)
             db.accountingDao().insertJournalLines(lines)
 
+            val boxId = UUID.randomUUID().toString()
             val boxEntity = CashboxCollectionEntity(
-                id = UUID.randomUUID().toString(),
+                id = boxId,
                 mosqueId = actor.mosqueId,
                 boxName = cleanBox,
                 collectionDate = cmd.collectionDate,
@@ -300,6 +521,17 @@ class AccountingService(
                 createdAt = now
             )
             db.accountingDao().insertCashboxCollection(boxEntity)
+            db.accountingDao().insertCashboxDenominations(
+                positiveDenoms.map { (denom, qty, subtotal) ->
+                    CashboxDenominationEntity(
+                        collectionId = boxId,
+                        mosqueId = actor.mosqueId,
+                        denominationMinor = denom,
+                        noteCount = qty,
+                        subtotalMinor = subtotal
+                    )
+                }
+            )
             db.governanceAndOpsDao().insertAuditEvent(
                 AuditEventEntity(
                     id = UUID.randomUUID().toString(),
@@ -320,7 +552,8 @@ class AccountingService(
     }
 
     /**
-     * Approves, returns, or rejects a SUBMITTED journal entry with maker-checker & version concurrency guard.
+     * Approves, returns, or rejects a SUBMITTED journal entry with maker-checker,
+     * version concurrency guard, AND approval-time restricted-fund revalidation (P0-02).
      */
     suspend fun reviewJournalEntry(
         entryId: String,
@@ -361,9 +594,39 @@ class AccountingService(
                     ?: return@withTransaction DomainResult.Failure("হিসাবকাল বন্ধ আছে", "Fiscal period is closed")
                 val lines = db.accountingDao().getLinesForEntry(actor.mosqueId, entry.id)
                 validateBalancedLines(lines)
+
+                // P0-02: Re-verify active accounts, active funds, and live restricted-fund balances AT APPROVAL TIME inside the write transaction!
+                val restrictedOutflowByFund = mutableMapOf<String, Long>()
+                for (line in lines) {
+                    val acc = db.accountingDao().getAccount(actor.mosqueId, line.accountId)
+                    if (acc == null || !acc.active) {
+                        return@withTransaction DomainResult.Failure("অনুমোদনের সময় সংশ্লিষ্ট হিসাব নিষ্ক্রিয় পাওয়া গেছে", "Referenced account is inactive", "INVALID_ACCOUNT")
+                    }
+                    val fund = db.accountingDao().getFund(actor.mosqueId, line.fundId)
+                    if (fund == null || !fund.active) {
+                        return@withTransaction DomainResult.Failure("অনুমোদনের সময় সংশ্লিষ্ট তহবিল নিষ্ক্রিয় পাওয়া গেছে", "Referenced fund is inactive", "INVALID_FUND")
+                    }
+                    if (fund.restricted && acc.type == AccountType.ASSET && line.creditMinor > 0L) {
+                        val prev = restrictedOutflowByFund[fund.id] ?: 0L
+                        restrictedOutflowByFund[fund.id] = MoneyMath.checkedAdd(prev, line.creditMinor)
+                    }
+                }
+                for ((fundId, requiredOutflow) in restrictedOutflowByFund) {
+                    val fundRow = db.accountingDao().getFundBalance(actor.mosqueId, fundId)
+                    val available = fundRow?.netResourceMinor ?: 0L
+                    if (requiredOutflow > available) {
+                        return@withTransaction DomainResult.Failure(
+                            "অনুমোদনের সময় সংরক্ষিত তহবিলে (${fundRow?.nameBn ?: fundId}) পর্যাপ্ত স্থিতি নেই",
+                            "Insufficient restricted fund balance at approval time",
+                            "INSUFFICIENT_FUND"
+                        )
+                    }
+                }
+
                 val prefix = when (entry.kind) {
-                    JournalKind.EXPENSE -> "VCHR"
+                    JournalKind.EXPENSE, JournalKind.PAYROLL, JournalKind.WELFARE_DISBURSEMENT -> "VCHR"
                     JournalKind.CASHBOX -> "BOX"
+                    JournalKind.TRANSFER -> "TRNS"
                     else -> "RCPT"
                 }
                 val receiptNo = allocateReceiptNumber(actor.mosqueId, prefix, entry.localDate)
@@ -403,7 +666,7 @@ class AccountingService(
                     mosqueId = actor.mosqueId,
                     actorUserId = actor.userId,
                     actorName = actor.displayName,
-                    actionType = if (approve) "JOURNAL_APPROVED" else "JOURNAL_REJECTED",
+                    actionType = if (approve) "JOURNAL_APPROVED" else if (returnForEdit) "JOURNAL_RETURNED" else "JOURNAL_REJECTED",
                     entityType = "JOURNAL_ENTRY",
                     entityId = entry.id,
                     summary = "${entry.memo}: ${updated.status} ${reason.trim()}",
@@ -418,7 +681,7 @@ class AccountingService(
 
     /**
      * Reverses a POSTED journal entry immutably with opposite-side lines,
-     * atomically releasing any linked contribution allocations or payroll paid status.
+     * atomically releasing linked contribution allocations, payroll runs, AND welfare disbursements (P1-11).
      */
     suspend fun reversePostedEntry(originalEntryId: String, reason: String): DomainResult<JournalEntryEntity> {
         val actor = sessionManager.requireActive()
@@ -522,6 +785,17 @@ class AccountingService(
                 db.governanceAndOpsDao().updatePayrollRun(linkedPayroll.copy(status = PayrollStatus.REVERSED))
             }
 
+            // P1-11: Release any linked welfare disbursement atomically
+            val linkedWelfare = db.governanceAndOpsDao().findWelfareByJournalId(actor.mosqueId, original.id)
+            if (linkedWelfare != null) {
+                db.governanceAndOpsDao().updateWelfareCase(
+                    linkedWelfare.copy(
+                        status = WelfareStatus.REVERSED,
+                        reversedByEntryId = reversalId
+                    )
+                )
+            }
+
             db.accountingDao().insertApprovalRecord(
                 ApprovalRecordEntity(
                     id = UUID.randomUUID().toString(),
@@ -562,11 +836,18 @@ class AccountingService(
     ): DomainResult<CashReconciliationEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.RECONCILE_CASH)
+        if (!MosqueDateValidator.isValidIsoDate(asOfDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন", "Invalid reconciliation date", "INVALID_DATE")
+        }
         if (countedMinor < 0L) {
             return DomainResult.Failure("গণনাকৃত টাকা ঋণাত্মক হতে পারে না", "Counted cash cannot be negative")
         }
         val now = clock.nowMillis()
         val rec = db.withTransaction {
+            val acc = db.accountingDao().getAccount(actor.mosqueId, accountId)
+            if (acc == null || !acc.active || acc.type != AccountType.ASSET) {
+                return@withTransaction null
+            }
             val balances = db.accountingDao().getTrialBalanceAsOf(actor.mosqueId, asOfDate)
             val bookMinor = balances.firstOrNull { it.accountId == accountId }?.netBalanceMinor ?: 0L
             val discrepancy = countedMinor - bookMinor
@@ -598,7 +879,7 @@ class AccountingService(
                 )
             )
             entity
-        }
+        } ?: return DomainResult.Failure("সক্রিয় নগদ/ব্যাংক হিসাব নির্বাচন করুন", "Select an active asset account")
         prefs.recordLocalCommit(now)
         return DomainResult.Success(rec)
     }
@@ -687,6 +968,7 @@ class AccountingService(
     }
 
     internal suspend fun ensureOpenPeriod(mosqueId: String, localDate: String): FiscalPeriodEntity? {
+        if (!MosqueDateValidator.isValidIsoDate(localDate)) return null
         val existing = db.accountingDao().findPeriodForDate(mosqueId, localDate)
         if (existing != null) {
             return if (existing.status == "OPEN") existing else null
@@ -740,17 +1022,14 @@ class AccountingService(
         memo: String
     ): List<JournalLineEntity> = when (kind) {
         JournalKind.EXPENSE, JournalKind.PAYROLL, JournalKind.WELFARE_DISBURSEMENT -> listOf(
-            // Dr Expense, Cr Asset (Cash/Bank)
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, counterAccountId, fundId, debitMinor = amountMinor, creditMinor = 0L, description = memo),
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, primaryAssetAccountId, fundId, debitMinor = 0L, creditMinor = amountMinor, description = memo)
         )
         JournalKind.TRANSFER -> listOf(
-            // Dr Destination Asset (counterAccountId), Cr Source Asset (primaryAssetAccountId) — NEVER revenue/expense
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, counterAccountId, fundId, debitMinor = amountMinor, creditMinor = 0L, description = memo),
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, primaryAssetAccountId, fundId, debitMinor = 0L, creditMinor = amountMinor, description = memo)
         )
         else -> listOf(
-            // DONATION / CONTRIBUTION / CASHBOX: Dr Asset (Cash/Bank), Cr Income
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, primaryAssetAccountId, fundId, debitMinor = amountMinor, creditMinor = 0L, description = memo),
             JournalLineEntity(UUID.randomUUID().toString(), entryId, mosqueId, counterAccountId, fundId, debitMinor = 0L, creditMinor = amountMinor, description = memo)
         )

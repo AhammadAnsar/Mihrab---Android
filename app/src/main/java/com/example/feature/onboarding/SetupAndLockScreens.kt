@@ -23,7 +23,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.backup.BackupPreview
-import com.example.core.database.AppUserEntity
+import com.example.core.database.LockUserItem
 import com.example.core.database.MosqueEntity
 import com.example.core.designsystem.*
 import com.example.core.domain.DomainResult
@@ -79,13 +79,17 @@ fun FirstRunSetupScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                restoreBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                restorePreview = null
-                restorePassphrase = ""
-                showRestoreDialog = true
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "ফাইল পড়া যায়নি"
+            vm.readBackupUriSafely(context.contentResolver, uri) { res ->
+                when (res) {
+                    is DomainResult.Success -> {
+                        restoreBytes = res.data
+                        restorePreview = null
+                        restorePassphrase = ""
+                        errorMsg = null
+                        showRestoreDialog = true
+                    }
+                    is DomainResult.Failure -> errorMsg = res.message(lang)
+                }
             }
         }
     }
@@ -606,7 +610,7 @@ fun FirstRunSetupScreen(
 @Composable
 fun LockScreen(
     mosque: MosqueEntity,
-    activeUsers: List<AppUserEntity>,
+    activeUsers: List<LockUserItem>,
     vm: MihrabViewModel,
     busy: Boolean
 ) {

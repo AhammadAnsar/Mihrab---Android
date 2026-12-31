@@ -28,6 +28,12 @@ class ContributionService(
     ): DomainResult<ContributionPlanEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_CONTRIBUTIONS)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.CONTRIBUTIONS)) {
+            return DomainResult.Failure("মাসিক চাঁদা মডিউল নিষ্ক্রিয় রয়েছে", "Contributions module is disabled", "MODULE_DISABLED")
+        }
+        if (!MosqueDateValidator.isValidIsoDate(startDate)) {
+            return DomainResult.Failure("শুরুর তারিখ সঠিক নয়", "Invalid start date", "INVALID_DATE")
+        }
         if (monthlyAmountMinor <= 0L) {
             return DomainResult.Failure("মাসিক চাঁদার পরিমাণ সঠিক দিন", "Enter a valid monthly contribution amount")
         }
@@ -49,7 +55,6 @@ class ContributionService(
         )
         db.withTransaction {
             db.contributionDao().insertPlan(plan)
-            // Generate obligation for the start month immediately (idempotent)
             val startYm = startDate.take(7)
             if (db.contributionDao().findObligation(plan.id, startYm) == null) {
                 db.contributionDao().insertObligation(
@@ -83,13 +88,15 @@ class ContributionService(
         return DomainResult.Success(plan)
     }
 
-    /**
-     * Idempotently generates monthly obligations for all active plans for `periodYm` (YYYY-MM).
-     * Never overwrites existing obligations.
-     */
     suspend fun generateMonthlyObligations(periodYm: String): DomainResult<Int> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_CONTRIBUTIONS)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.CONTRIBUTIONS)) {
+            return DomainResult.Failure("মাসিক চাঁদা মডিউল নিষ্ক্রিয় রয়েছে", "Contributions module is disabled", "MODULE_DISABLED")
+        }
+        if (!MosqueDateValidator.isValidYearMonth(periodYm)) {
+            return DomainResult.Failure("মাসের ফরম্যাট সঠিক নয় (YYYY-MM)", "Invalid month format", "INVALID_DATE")
+        }
         val now = clock.nowMillis()
         val createdCount = db.withTransaction {
             val activePlans = db.contributionDao().getAllPlans(actor.mosqueId).filter { it.active && it.startDate.take(7) <= periodYm }
@@ -120,6 +127,9 @@ class ContributionService(
     suspend fun waiveObligation(obligationId: String, reason: String): DomainResult<Unit> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_CONTRIBUTIONS)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.CONTRIBUTIONS)) {
+            return DomainResult.Failure("মাসিক চাঁদা মডিউল নিষ্ক্রিয় রয়েছে", "Contributions module is disabled", "MODULE_DISABLED")
+        }
         val now = clock.nowMillis()
         val result = db.withTransaction {
             val ob = db.contributionDao().getObligationById(actor.mosqueId, obligationId)
@@ -148,17 +158,13 @@ class ContributionService(
         return result
     }
 
-    /**
-     * Atomically posts a CONTRIBUTION journal entry and allocates payment across chosen obligation(s).
-     * Blocks over-allocation (> remaining due or > payment amount) while allowing partial and advance credit.
-     */
     suspend fun collectContribution(
         personId: String,
         assetAccountId: String,
         fundId: String,
         paymentMethod: String,
         totalPaymentMinor: Long,
-        allocations: Map<String, Long>, // obligationId -> allocatedMinor
+        allocations: Map<String, Long>,
         localDate: String,
         memo: String,
         operationId: String = UUID.randomUUID().toString()
@@ -166,6 +172,9 @@ class ContributionService(
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_CONTRIBUTIONS)
 
+        if (!MosqueDateValidator.isValidIsoDate(localDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন", "Invalid date: $localDate", "INVALID_DATE")
+        }
         if (totalPaymentMinor <= 0L) {
             return DomainResult.Failure("সঠিক টাকার পরিমাণ দিন", "Enter a valid positive amount")
         }
@@ -179,9 +188,14 @@ class ContributionService(
         }
 
         val now = clock.nowMillis()
-        val payloadHash = PasswordHasher.sha256Hex("CONTRIB|$personId|$totalPaymentMinor|$localDate|$allocations")
+        val sortedAllocs = allocations.toSortedMap().entries.joinToString(";") { "${it.key}=${it.value}" }
+        val payloadHash = PasswordHasher.sha256Hex("CONTRIB|$personId|$totalPaymentMinor|$localDate|$sortedAllocs")
 
         val result = db.withTransaction {
+            if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.CONTRIBUTIONS)) {
+                return@withTransaction DomainResult.Failure("মাসিক চাঁদা মডিউল নিষ্ক্রিয় রয়েছে", "Contributions module is disabled", "MODULE_DISABLED")
+            }
+
             val existing = db.accountingDao().findByOperationId(actor.mosqueId, operationId)
             if (existing != null) {
                 return@withTransaction if (existing.payloadHash == payloadHash) {
@@ -201,13 +215,12 @@ class ContributionService(
             val assetAcc = db.accountingDao().getAccount(actor.mosqueId, assetAccountId)
             val fund = db.accountingDao().getFund(actor.mosqueId, fundId)
             val contribIncomeAcc = db.accountingDao().getAccountByCode(actor.mosqueId, "4002")
-                ?: db.accountingDao().getAllAccounts(actor.mosqueId).firstOrNull { it.type == AccountType.INCOME && it.active }
+                ?.takeIf { it.active && it.type == AccountType.INCOME }
 
-            if (assetAcc == null || !assetAcc.active || fund == null || !fund.active || contribIncomeAcc == null) {
-                return@withTransaction DomainResult.Failure("সঠিক হিসাব ও তহবিল নির্বাচন করুন", "Invalid account or fund")
+            if (assetAcc == null || !assetAcc.active || assetAcc.type != AccountType.ASSET || fund == null || !fund.active || contribIncomeAcc == null) {
+                return@withTransaction DomainResult.Failure("সঠিক সক্রিয় সম্পদ হিসাব, চাঁদা আয় হিসাব (4002) ও তহবিল প্রয়োজন", "Valid active asset account, contribution income account (4002), and fund required", "INVALID_ACCOUNT_TYPE")
             }
 
-            // Validate each obligation ownership & remaining cap BEFORE writing anything
             val validatedObs = mutableListOf<Pair<ContributionObligationEntity, Long>>()
             for ((obId, allocAmt) in allocations) {
                 if (allocAmt == 0L) continue

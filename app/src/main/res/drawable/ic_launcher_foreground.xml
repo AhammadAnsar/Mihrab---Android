@@ -4,16 +4,35 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Pointed Mihrab Arch Silhouette inside 66dp safe zone (x: 21..87, y: 21..87) -->
+    <!-- Refined architectural Mihrab pointed arch kept inside the 66dp adaptive safe zone -->
+    <!-- Outer pointed arch in warm ivory -->
     <path
-        android:fillColor="#F6F4EE"
-        android:pathData="M54,24 C45,31 35,40 35,54 L35,76 L41,76 L41,54 C41,44 47,37 54,32 C61,37 67,44 67,54 L67,76 L73,76 L73,54 C73,40 63,31 54,24 Z" />
-    <!-- Subtle Brass Keystone & Inner Arch Accent -->
+        android:fillColor="#00000000"
+        android:pathData="M31,74 L31,52 C31,37 42,29 54,23 C66,29 77,37 77,52 L77,74"
+        android:strokeColor="#F7F5ED"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.4" />
+
+    <!-- Inner pointed arch silhouette in muted brass -->
     <path
-        android:fillColor="#C9AE78"
-        android:pathData="M54,38 C49.5,42 46,47.5 46,54 L46,66 L49.5,66 L49.5,54 C49.5,49.5 51.5,45.5 54,43 C56.5,45.5 58.5,49.5 58.5,54 L58.5,66 L62,66 L62,54 C62,47.5 58.5,42 54,38 Z" />
-    <!-- Open Register Base Line representing Amanah & Mosque Ledger -->
+        android:fillColor="#00000000"
+        android:pathData="M39,74 L39,54 C39,43 46.5,37.5 54,33 C61.5,37.5 69,43 69,54 L69,74"
+        android:strokeColor="#D3BA82"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Subtle central light opening / vertical sanctuary axis -->
     <path
-        android:fillColor="#C9AE78"
-        android:pathData="M31,79 L52,79 L54,81.5 L56,79 L77,79 L77,83 L55.5,83 L54,85 L52.5,83 L31,83 Z" />
+        android:fillColor="#F7F5ED"
+        android:pathData="M54,43 L56.8,48.5 L54,54 L51.2,48.5 Z" />
+
+    <!-- Clean baseline plinth -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M27,76.5 L81,76.5"
+        android:strokeColor="#D3BA82"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
 </vector>

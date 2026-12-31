@@ -42,7 +42,9 @@ fun GlobalAddBottomSheet(
     onSelectAction: (AddActionKind) -> Unit
 ) {
     val session by vm.session.collectAsStateWithLifecycle()
+    val modules by vm.enabledModules.collectAsStateWithLifecycle()
     val actor = session ?: return
+    fun modEnabled(key: ModuleKey): Boolean = modules[key.code] ?: key.defaultEnabled
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -70,7 +72,7 @@ fun GlobalAddBottomSheet(
                     onClick = { onSelectAction(AddActionKind.DONATION) }
                 )
             }
-            if (actor.has(Permission.MANAGE_CONTRIBUTIONS)) {
+            if (modEnabled(ModuleKey.CONTRIBUTIONS) && actor.has(Permission.MANAGE_CONTRIBUTIONS)) {
                 AddSheetTile(
                     icon = Icons.Outlined.ReceiptLong,
                     title = tr("মাসিক চাঁদা আদায়", "Collect Monthly Contribution", "تحصيل اشتراك شهري"),
@@ -79,7 +81,7 @@ fun GlobalAddBottomSheet(
                     onClick = { onSelectAction(AddActionKind.CONTRIBUTION) }
                 )
             }
-            if (actor.has(Permission.COUNT_CASHBOX)) {
+            if (modEnabled(ModuleKey.CASHBOX) && actor.has(Permission.COUNT_CASHBOX)) {
                 AddSheetTile(
                     icon = Icons.Outlined.Inventory2,
                     title = tr("জুমা / দানবাক্স গণনা", "Donation Box Count", "عدّ صندوق التبرعات"),
@@ -736,6 +738,7 @@ fun ContributionCollectorScreen(
     val activeMosque = mosque ?: return
 
     val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET } }
+    val operationId = rememberSaveable { UUID.randomUUID().toString() }
     var selectedPersonId by rememberSaveable(persons) {
         mutableStateOf(initialPersonId ?: persons.firstOrNull()?.id ?: "")
     }
@@ -914,7 +917,8 @@ fun ContributionCollectorScreen(
                                     totalPaymentMinor = paymentMinor,
                                     allocations = computedAllocations.first,
                                     localDate = vm.clock.todayIso(activeMosque.zoneId),
-                                    memo = memo
+                                    memo = memo,
+                                    operationId = operationId
                                 ) { res ->
                                     when (res) {
                                         is DomainResult.Success -> onSaved()

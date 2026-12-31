@@ -18,11 +18,6 @@ data class NextPrayerInfo(
     val minutesUntilJamaat: Int
 )
 
-/**
- * Pure Kotlin Mosque-Timezone Next Prayer Resolver.
- * Uses only approved/configured schedules — never fabricates unconfigured prayer times.
- * Correctly handles Friday Jumu'ah replacement of Dhuhr, exact minute boundaries, and tomorrow Fajr rollover.
- */
 object NextPrayerCalculator {
     fun resolveNextPrayer(
         schedules: List<PrayerScheduleEntity>,
@@ -57,7 +52,6 @@ object NextPrayerCalculator {
             )
         }
 
-        // Roll over to tomorrow's earliest prayer (typically Fajr)
         val tomorrowFirst = schedules
             .filter { PrayerCode.fromCode(it.prayerCode) != PrayerCode.JUMUAH }
             .mapNotNull { item ->
@@ -121,7 +115,7 @@ class OperationsService(
     private val prefs: PreferencesRepository,
     private val clock: MosqueClock
 ) {
-    // --- People Directory ---
+    // --- People Directory (writes normalized person_roles P1-14) ---
     suspend fun savePerson(
         existingId: String? = null,
         nameBn: String,
@@ -137,6 +131,7 @@ class OperationsService(
         if (cleanBn.length < 2) {
             return DomainResult.Failure("ব্যক্তির নাম লিখুন", "Please enter person's name")
         }
+        val cleanRoles = roles.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val now = clock.nowMillis()
         val entity = if (existingId != null) {
             val prev = db.personDao().getPersonById(actor.mosqueId, existingId)
@@ -146,7 +141,7 @@ class OperationsService(
                 nameEn = nameEn.trim(),
                 phone = phone.trim(),
                 area = area.trim(),
-                rolesCsv = roles.joinToString(","),
+                rolesCsv = cleanRoles.joinToString(","),
                 notes = notes.trim()
             )
         } else {
@@ -157,7 +152,7 @@ class OperationsService(
                 nameEn = nameEn.trim(),
                 phone = phone.trim(),
                 area = area.trim(),
-                rolesCsv = roles.joinToString(","),
+                rolesCsv = cleanRoles.joinToString(","),
                 notes = notes.trim(),
                 active = true,
                 createdAt = now
@@ -165,6 +160,12 @@ class OperationsService(
         }
         db.withTransaction {
             if (existingId != null) db.personDao().updatePerson(entity) else db.personDao().insertPerson(entity)
+            db.personDao().deleteRolesForPerson(actor.mosqueId, entity.id)
+            if (cleanRoles.isNotEmpty()) {
+                db.personDao().insertPersonRoles(
+                    cleanRoles.map { tag -> PersonRoleEntity(actor.mosqueId, entity.id, tag) }
+                )
+            }
         }
         prefs.recordLocalCommit(now)
         return DomainResult.Success(entity)
@@ -189,8 +190,14 @@ class OperationsService(
     ): DomainResult<CommitteeTermEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_COMMITTEE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.COMMITTEE)) {
+            return DomainResult.Failure("কমিটি মডিউল নিষ্ক্রিয় রয়েছে", "Committee module is disabled", "MODULE_DISABLED")
+        }
         if (title.trim().length < 2) {
             return DomainResult.Failure("কমিটি মেয়াদের শিরোনাম লিখুন", "Enter committee term title")
+        }
+        if (!MosqueDateValidator.isValidIsoDate(startDate) || !MosqueDateValidator.isValidIsoDate(endDate)) {
+            return DomainResult.Failure("সঠিক শুরুর ও শেষের তারিখ দিন", "Invalid term dates", "INVALID_DATE")
         }
         val term = CommitteeTermEntity(
             id = UUID.randomUUID().toString(),
@@ -215,6 +222,9 @@ class OperationsService(
     ): DomainResult<CommitteeMemberEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_COMMITTEE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.COMMITTEE)) {
+            return DomainResult.Failure("কমিটি মডিউল নিষ্ক্রিয় রয়েছে", "Committee module is disabled", "MODULE_DISABLED")
+        }
         val member = CommitteeMemberEntity(
             id = UUID.randomUUID().toString(),
             mosqueId = actor.mosqueId,
@@ -242,8 +252,14 @@ class OperationsService(
     ): DomainResult<CommitteeMeetingEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_COMMITTEE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.COMMITTEE)) {
+            return DomainResult.Failure("কমিটি মডিউল নিষ্ক্রিয় রয়েছে", "Committee module is disabled", "MODULE_DISABLED")
+        }
         if (title.trim().length < 2) {
             return DomainResult.Failure("মিটিংয়ের শিরোনাম লিখুন", "Enter meeting title")
+        }
+        if (!MosqueDateValidator.isValidIsoDate(meetingDate)) {
+            return DomainResult.Failure("মিটিংয়ের তারিখ সঠিক নয়", "Invalid meeting date", "INVALID_DATE")
         }
         val now = clock.nowMillis()
         val meeting = CommitteeMeetingEntity(
@@ -265,7 +281,7 @@ class OperationsService(
         return DomainResult.Success(meeting)
     }
 
-    // --- Staff & Atomic Payroll ---
+    // --- Staff & Payroll ---
     suspend fun addStaffMember(
         personId: String,
         designationBn: String,
@@ -276,6 +292,9 @@ class OperationsService(
     ): DomainResult<StaffMemberEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_STAFF_PAYROLL)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.STAFF_PAYROLL)) {
+            return DomainResult.Failure("জনবল ও বেতন মডিউল নিষ্ক্রিয় রয়েছে", "Staff & payroll module is disabled", "MODULE_DISABLED")
+        }
         if (designationBn.trim().isEmpty() || monthlyBaseMinor < 0L || monthlyAllowanceMinor < 0L) {
             return DomainResult.Failure("পদবি ও সঠিক বেতন-ভাতা লিখুন", "Enter valid designation and salary")
         }
@@ -295,13 +314,15 @@ class OperationsService(
         return DomainResult.Success(staff)
     }
 
-    /**
-     * Generates monthly payroll runs once per active staff member per periodYm.
-     * Starts strictly as PENDING — never marked PAID without actual posted payment!
-     */
     suspend fun generateMonthlyPayroll(periodYm: String): DomainResult<Int> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_STAFF_PAYROLL)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.STAFF_PAYROLL)) {
+            return DomainResult.Failure("জনবল ও বেতন মডিউল নিষ্ক্রিয় রয়েছে", "Staff & payroll module is disabled", "MODULE_DISABLED")
+        }
+        if (!MosqueDateValidator.isValidYearMonth(periodYm)) {
+            return DomainResult.Failure("মাসের ফরম্যাট সঠিক নয় (YYYY-MM)", "Invalid payroll period", "INVALID_DATE")
+        }
         val now = clock.nowMillis()
         val count = db.withTransaction {
             val staffList = db.governanceAndOpsDao().getAllStaff(actor.mosqueId).filter { it.status == "ACTIVE" }
@@ -336,6 +357,9 @@ class OperationsService(
     suspend fun approvePayroll(payrollId: String, deductionMinor: Long = 0L): DomainResult<PayrollRunEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_STAFF_PAYROLL)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.STAFF_PAYROLL)) {
+            return DomainResult.Failure("জনবল ও বেতন মডিউল নিষ্ক্রিয় রয়েছে", "Staff & payroll module is disabled", "MODULE_DISABLED")
+        }
         val run = db.governanceAndOpsDao().getPayrollById(actor.mosqueId, payrollId)
             ?: return DomainResult.Failure("বেতন রেকর্ড পাওয়া যায়নি", "Payroll run not found")
         if (run.status != PayrollStatus.PENDING) {
@@ -355,10 +379,6 @@ class OperationsService(
         return DomainResult.Success(updated)
     }
 
-    /**
-     * Atomically pays an APPROVED payroll run: posts Dr Salary Expense / Cr Cash-or-Bank
-     * and marks PayrollRunEntity PAID with journalEntryId link inside ONE Room transaction.
-     */
     suspend fun payPayrollAtomically(
         payrollId: String,
         assetAccountId: String,
@@ -370,8 +390,15 @@ class OperationsService(
         actor.require(Permission.MANAGE_STAFF_PAYROLL)
         actor.require(Permission.POST_FINANCE)
 
+        if (!MosqueDateValidator.isValidIsoDate(localDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন", "Invalid payment date", "INVALID_DATE")
+        }
+
         val now = clock.nowMillis()
         val result = db.withTransaction {
+            if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.STAFF_PAYROLL)) {
+                return@withTransaction DomainResult.Failure("জনবল ও বেতন মডিউল নিষ্ক্রিয় রয়েছে", "Staff & payroll module is disabled", "MODULE_DISABLED")
+            }
             val run = db.governanceAndOpsDao().getPayrollById(actor.mosqueId, payrollId)
                 ?: return@withTransaction DomainResult.Failure("বেতন রেকর্ড পাওয়া যায়নি", "Payroll record not found")
             if (run.status != PayrollStatus.APPROVED) {
@@ -388,10 +415,17 @@ class OperationsService(
 
             val assetAcc = db.accountingDao().getAccount(actor.mosqueId, assetAccountId)
             val fund = db.accountingDao().getFund(actor.mosqueId, fundId)
+            // P0-05 / P1-11: Require active 5001 salary expense account — no silent arbitrary fallback
             val salaryExpAcc = db.accountingDao().getAccountByCode(actor.mosqueId, "5001")
-                ?: db.accountingDao().getAllAccounts(actor.mosqueId).firstOrNull { it.type == AccountType.EXPENSE && it.active }
-            if (assetAcc == null || !assetAcc.active || fund == null || !fund.active || salaryExpAcc == null) {
-                return@withTransaction DomainResult.Failure("সঠিক হিসাব বা তহবিল পাওয়া যায়নি", "Valid payment account, fund, or salary expense account missing")
+                ?.takeIf { it.active && it.type == AccountType.EXPENSE }
+            if (assetAcc == null || !assetAcc.active || assetAcc.type != AccountType.ASSET || fund == null || !fund.active || salaryExpAcc == null) {
+                return@withTransaction DomainResult.Failure("সঠিক সক্রিয় নগদ/ব্যাংক হিসাব, বেতন হিসাব (5001) ও তহবিল প্রয়োজন", "Valid active asset account, salary expense account (5001), and fund required", "INVALID_ACCOUNT_TYPE")
+            }
+            if (fund.restricted) {
+                val available = db.accountingDao().getFundBalance(actor.mosqueId, fund.id)?.netResourceMinor ?: 0L
+                if (run.netMinor > available) {
+                    return@withTransaction DomainResult.Failure("সংরক্ষিত তহবিলে পর্যাপ্ত অর্থ নেই", "Insufficient balance in restricted fund", "INSUFFICIENT_FUND")
+                }
             }
 
             val staff = db.governanceAndOpsDao().getStaffById(actor.mosqueId, run.staffId)
@@ -452,7 +486,7 @@ class OperationsService(
         return result
     }
 
-    // --- Worship & Notices ---
+    // --- Worship, Notices & Display Studio Settings ---
     suspend fun savePrayerSchedule(
         prayerCode: PrayerCode,
         adhanTime: String,
@@ -462,6 +496,9 @@ class OperationsService(
     ): DomainResult<PrayerScheduleEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.EDIT_PRAYER_SCHEDULE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.WORSHIP)) {
+            return DomainResult.Failure("নামাজের সময়সূচি মডিউল নিষ্ক্রিয় রয়েছে", "Worship module is disabled", "MODULE_DISABLED")
+        }
 
         if (NextPrayerCalculator.parseHmToMinutes(adhanTime) == null ||
             NextPrayerCalculator.parseHmToMinutes(jamaatTime) == null
@@ -499,6 +536,9 @@ class OperationsService(
     ): DomainResult<MosqueNoticeEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.VIEW_WORSHIP)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.WORSHIP)) {
+            return DomainResult.Failure("নামাজ ও নোটিশ মডিউল নিষ্ক্রিয় রয়েছে", "Worship module is disabled", "MODULE_DISABLED")
+        }
         if (title.trim().length < 2) {
             return DomainResult.Failure("নোটিশের শিরোনাম লিখুন", "Enter notice title")
         }
@@ -533,6 +573,33 @@ class OperationsService(
         return DomainResult.Success(Unit)
     }
 
+    suspend fun saveDisplaySettings(
+        template: DisplayTemplate,
+        use24Hour: Boolean,
+        useBanglaDigits: Boolean,
+        noticeDurationSec: Int,
+        darkTheme: Boolean
+    ): DomainResult<DisplaySettingsEntity> {
+        val actor = sessionManager.requireActive()
+        actor.require(Permission.VIEW_WORSHIP)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.DISPLAY_BOARD)) {
+            return DomainResult.Failure("ডিসপ্লে বোর্ড মডিউল নিষ্ক্রিয় রয়েছে", "Display board module is disabled", "MODULE_DISABLED")
+        }
+        val now = clock.nowMillis()
+        val entity = DisplaySettingsEntity(
+            mosqueId = actor.mosqueId,
+            templateCode = template.code,
+            use24Hour = use24Hour,
+            useBanglaDigits = useBanglaDigits,
+            noticeDurationSec = noticeDurationSec.coerceIn(8, 20),
+            darkTheme = darkTheme,
+            updatedAt = now
+        )
+        db.governanceAndOpsDao().upsertDisplaySettings(entity)
+        prefs.recordLocalCommit(now)
+        return DomainResult.Success(entity)
+    }
+
     // --- Assets & Waqf ---
     suspend fun saveAsset(
         code: String,
@@ -545,6 +612,9 @@ class OperationsService(
     ): DomainResult<MosqueAssetEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_ASSETS_WAQF)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.ASSETS_WAQF)) {
+            return DomainResult.Failure("ওয়াকফ ও সম্পদ মডিউল নিষ্ক্রিয় রয়েছে", "Assets & Waqf module is disabled", "MODULE_DISABLED")
+        }
         if (code.trim().isEmpty() || name.trim().isEmpty() || quantity < 0) {
             return DomainResult.Failure("সম্পদের কোড, নাম ও সঠিক সংখ্যা দিন", "Provide valid asset code, name, and quantity")
         }
@@ -567,7 +637,7 @@ class OperationsService(
         return DomainResult.Success(entity)
     }
 
-    // --- Welfare / Zakat Cases (Minimized Alias Privacy) ---
+    // --- Welfare / Zakat Cases (OPEN -> APPROVED -> DISBURSED -> REVERSED, P1-11) ---
     suspend fun createWelfareCase(
         aliasName: String,
         category: String,
@@ -577,6 +647,9 @@ class OperationsService(
     ): DomainResult<WelfareCaseEntity> {
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_WELFARE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.WELFARE)) {
+            return DomainResult.Failure("কল্যাণ ও যাকাত মডিউল নিষ্ক্রিয় রয়েছে", "Welfare module is disabled", "MODULE_DISABLED")
+        }
         if (aliasName.trim().length < 2 || requestedMinor <= 0L) {
             return DomainResult.Failure("আবেদনকারীর সংক্ষিপ্ত পরিচয় ও পরিমাণ দিন", "Provide minimized alias and requested amount")
         }
@@ -601,6 +674,64 @@ class OperationsService(
         return DomainResult.Success(entity)
     }
 
+    /**
+     * Explicit approval step in Welfare lifecycle: OPEN -> APPROVED (P1-11).
+     */
+    suspend fun approveWelfareCase(
+        caseId: String,
+        approvedMinor: Long,
+        fundId: String
+    ): DomainResult<WelfareCaseEntity> {
+        val actor = sessionManager.requireActive()
+        actor.require(Permission.MANAGE_WELFARE)
+        if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.WELFARE)) {
+            return DomainResult.Failure("কল্যাণ ও যাকাত মডিউল নিষ্ক্রিয় রয়েছে", "Welfare module is disabled", "MODULE_DISABLED")
+        }
+        if (approvedMinor <= 0L) {
+            return DomainResult.Failure("অনুমোদিত পরিমাণ শূন্যের বেশি হতে হবে", "Approved amount must be positive")
+        }
+        val now = clock.nowMillis()
+        val result = db.withTransaction {
+            val wCase = db.governanceAndOpsDao().getWelfareCase(actor.mosqueId, caseId)
+                ?: return@withTransaction DomainResult.Failure("কেস পাওয়া যায়নি", "Welfare case not found")
+            if (wCase.status != WelfareStatus.OPEN) {
+                return@withTransaction DomainResult.Failure("শুধুমাত্র খোলা (OPEN) আবেদন অনুমোদন করা যায়", "Only OPEN welfare cases can be approved")
+            }
+            val fund = db.accountingDao().getFund(actor.mosqueId, fundId)
+            if (fund == null || !fund.active) {
+                return@withTransaction DomainResult.Failure("সক্রিয় তহবিল নির্বাচন করুন", "Select an active fund")
+            }
+            val updated = wCase.copy(
+                approvedMinor = approvedMinor,
+                fundId = fund.id,
+                status = WelfareStatus.APPROVED,
+                reviewedByUserId = actor.userId,
+                approvedByUserId = actor.userId
+            )
+            db.governanceAndOpsDao().updateWelfareCase(updated)
+            db.governanceAndOpsDao().insertAuditEvent(
+                AuditEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    actionType = "WELFARE_APPROVED",
+                    entityType = "WELFARE_CASE",
+                    entityId = wCase.id,
+                    summary = "কল্যাণ আবেদন অনুমোদিত (${wCase.caseCode}): ${MoneyMath.formatMoney(approvedMinor)}",
+                    createdAt = now
+                )
+            )
+            DomainResult.Success(updated)
+        }
+        if (result is DomainResult.Success) prefs.recordLocalCommit(now)
+        return result
+    }
+
+    /**
+     * Disburses an APPROVED welfare case atomically (P1-11).
+     * Requires explicit active ASSET account, active fund, active 5004 expense account, and valid date.
+     */
     suspend fun disburseWelfareCase(
         caseId: String,
         approvedMinor: Long,
@@ -611,15 +742,25 @@ class OperationsService(
         val actor = sessionManager.requireActive()
         actor.require(Permission.MANAGE_WELFARE)
         actor.require(Permission.POST_FINANCE)
+        if (!MosqueDateValidator.isValidIsoDate(localDate)) {
+            return DomainResult.Failure("সঠিক তারিখ দিন", "Invalid disbursement date", "INVALID_DATE")
+        }
         if (approvedMinor <= 0L) {
             return DomainResult.Failure("বিতরণের পরিমাণ সঠিক দিন", "Enter positive disbursement amount")
         }
         val now = clock.nowMillis()
         val result = db.withTransaction {
+            if (!accountingService.isModuleEnabled(actor.mosqueId, ModuleKey.WELFARE)) {
+                return@withTransaction DomainResult.Failure("কল্যাণ ও যাকাত মডিউল নিষ্ক্রিয় রয়েছে", "Welfare module is disabled", "MODULE_DISABLED")
+            }
             val wCase = db.governanceAndOpsDao().getWelfareCase(actor.mosqueId, caseId)
                 ?: return@withTransaction DomainResult.Failure("কেস পাওয়া যায়নি", "Welfare case not found")
-            if (wCase.status == WelfareStatus.DISBURSED) {
-                return@withTransaction DomainResult.Failure("এই সহায়তা ইতিমধ্যে বিতরণ করা হয়েছে", "Already disbursed")
+            if (wCase.status != WelfareStatus.APPROVED) {
+                return@withTransaction DomainResult.Failure(
+                    "বিতরণের আগে আবেদনটি অনুমোদন (APPROVED) করতে হবে",
+                    "Welfare case must be APPROVED before disbursement",
+                    "INVALID_LIFECYCLE"
+                )
             }
             val mosque = db.mosqueDao().getMosqueById(actor.mosqueId)
                 ?: return@withTransaction DomainResult.Failure("মসজিদ পাওয়া যায়নি", "Mosque not found")
@@ -629,21 +770,20 @@ class OperationsService(
             val assetAcc = db.accountingDao().getAccount(actor.mosqueId, assetAccountId)
             val fund = db.accountingDao().getFund(actor.mosqueId, fundId)
             val welfareExpAcc = db.accountingDao().getAccountByCode(actor.mosqueId, "5004")
-                ?: db.accountingDao().getAllAccounts(actor.mosqueId).firstOrNull { it.type == AccountType.EXPENSE && it.active }
-            if (assetAcc == null || !assetAcc.active || fund == null || !fund.active || welfareExpAcc == null) {
-                return@withTransaction DomainResult.Failure("সঠিক হিসাব ও তহবিল নির্বাচন করুন", "Select valid account and fund")
+                ?.takeIf { it.active && it.type == AccountType.EXPENSE }
+            if (assetAcc == null || !assetAcc.active || assetAcc.type != AccountType.ASSET || fund == null || !fund.active || welfareExpAcc == null) {
+                return@withTransaction DomainResult.Failure("সঠিক সক্রিয় সম্পদ হিসাব, কল্যাণ ব্যয় হিসাব (5004) ও তহবিল নির্বাচন করুন", "Select valid active asset account, welfare expense account (5004), and fund", "INVALID_ACCOUNT_TYPE")
             }
 
             if (fund.restricted) {
                 val available = db.accountingDao().getFundBalance(actor.mosqueId, fund.id)?.netResourceMinor ?: 0L
                 if (approvedMinor > available) {
-                    return@withTransaction DomainResult.Failure("সংরক্ষিত তহবিলে পর্যাপ্ত অর্থ নেই", "Insufficient balance in restricted fund")
+                    return@withTransaction DomainResult.Failure("সংরক্ষিত তহবিলে পর্যাপ্ত অর্থ নেই", "Insufficient balance in restricted fund", "INSUFFICIENT_FUND")
                 }
             }
 
             val entryId = UUID.randomUUID().toString()
             val voucherNo = accountingService.allocateReceiptNumber(actor.mosqueId, "VCHR", localDate)
-            // Redacted ledger memo preserves beneficiary dignity
             val memo = "কল্যাণ বিতরণ (${wCase.caseCode} / ${wCase.category})"
             val lines = listOf(
                 JournalLineEntity(UUID.randomUUID().toString(), entryId, actor.mosqueId, welfareExpAcc.id, fund.id, debitMinor = approvedMinor, creditMinor = 0L, description = memo),
@@ -683,6 +823,19 @@ class OperationsService(
                 journalEntryId = entryId
             )
             db.governanceAndOpsDao().updateWelfareCase(updated)
+            db.governanceAndOpsDao().insertAuditEvent(
+                AuditEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    mosqueId = actor.mosqueId,
+                    actorUserId = actor.userId,
+                    actorName = actor.displayName,
+                    actionType = "WELFARE_DISBURSED",
+                    entityType = "WELFARE_CASE",
+                    entityId = wCase.id,
+                    summary = "$memo: ${MoneyMath.formatMoney(approvedMinor, mosque.currencyCode)} ($voucherNo)",
+                    createdAt = now
+                )
+            )
             DomainResult.Success(updated)
         }
         if (result is DomainResult.Success) prefs.recordLocalCommit(now)
