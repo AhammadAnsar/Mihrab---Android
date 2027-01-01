@@ -138,7 +138,7 @@ abstract class MihrabDatabase : RoomDatabase() {
                                 if (denom > 0 && cnt > 0) {
                                     db.execSQL(
                                         "INSERT OR IGNORE INTO cashbox_denominations (collectionId, mosqueId, denominationMinor, noteCount, subtotalMinor) VALUES (?, ?, ?, ?, ?)",
-                                        arrayOf(collectionId, mosqueId, denom, cnt, denom * cnt)
+                                        arrayOf<Any>(collectionId, mosqueId, denom, cnt, denom * cnt)
                                     )
                                 }
                             }

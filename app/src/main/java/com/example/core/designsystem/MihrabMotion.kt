@@ -14,13 +14,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
 /**
- * Quiet Sanctuary 2.0 gentle motion tokens.
+ * Mihrab Sanctuary 3.0 restrained motion tokens.
  * Respects Android reduced-motion (ANIMATOR_DURATION_SCALE == 0).
  */
 object MihrabMotion {
-    const val QUICK_MS = 180
+    const val PRESS_MS = 140
+    const val QUICK_MS = 160
+    const val NAV_MS = 210
     const val STANDARD_MS = 240
-    const val CALM_MS = 320
+    const val NOTICE_MS = 340
+    const val CALM_MS = 340
 
     fun isReducedMotion(context: Context): Boolean {
         return try {
@@ -41,7 +44,7 @@ object MihrabMotion {
     }
 
     fun <S> calmCrossfade(reducedMotion: Boolean): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        val duration = if (reducedMotion) 0 else STANDARD_MS
+        val duration = if (reducedMotion) 0 else NAV_MS
         fadeIn(animationSpec = tween(duration, easing = FastOutSlowInEasing)) togetherWith
             fadeOut(animationSpec = tween((duration * 0.75f).toInt(), easing = FastOutSlowInEasing))
     }

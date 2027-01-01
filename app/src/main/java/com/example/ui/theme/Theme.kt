@@ -20,6 +20,7 @@ import com.example.core.model.ThemeMode
 @Immutable
 data class MihrabSemanticColors(
     val brassAccent: Color,
+    val brassText: Color,
     val income: Color,
     val incomeContainer: Color,
     val expense: Color,
@@ -27,11 +28,16 @@ data class MihrabSemanticColors(
     val warning: Color,
     val warningContainer: Color,
     val mutedText: Color,
-    val hairline: Color
+    val hairline: Color,
+    val heroBg: Color,
+    val heroOnPrimary: Color,
+    val heroMuted: Color,
+    val heroAccent: Color
 )
 
 private val LightSemanticColors = MihrabSemanticColors(
     brassAccent = SanctuaryBrassLight,
+    brassText = SanctuaryBrassTextLight,
     income = SanctuaryIncomeLight,
     incomeContainer = SanctuaryIncomeBgLight,
     expense = SanctuaryExpenseLight,
@@ -39,11 +45,16 @@ private val LightSemanticColors = MihrabSemanticColors(
     warning = SanctuaryWarningLight,
     warningContainer = SanctuaryWarningBgLight,
     mutedText = SanctuaryMutedLight,
-    hairline = SanctuaryOutlineLight
+    hairline = SanctuaryOutlineLight,
+    heroBg = SanctuaryHeroBgLight,
+    heroOnPrimary = SanctuaryHeroOnPrimaryLight,
+    heroMuted = SanctuaryHeroMutedLight,
+    heroAccent = SanctuaryHeroAccentLight
 )
 
 private val DarkSemanticColors = MihrabSemanticColors(
     brassAccent = SanctuaryBrassDark,
+    brassText = SanctuaryBrassTextDark,
     income = SanctuaryIncomeDark,
     incomeContainer = SanctuaryIncomeBgDark,
     expense = SanctuaryExpenseDark,
@@ -51,7 +62,11 @@ private val DarkSemanticColors = MihrabSemanticColors(
     warning = SanctuaryWarningDark,
     warningContainer = SanctuaryWarningBgDark,
     mutedText = SanctuaryMutedDark,
-    hairline = SanctuaryOutlineDark
+    hairline = SanctuaryOutlineDark,
+    heroBg = SanctuaryHeroBgDark,
+    heroOnPrimary = SanctuaryHeroOnPrimaryDark,
+    heroMuted = SanctuaryHeroMutedDark,
+    heroAccent = SanctuaryHeroAccentDark
 )
 
 val LocalMihrabSemantics = staticCompositionLocalOf { LightSemanticColors }
@@ -114,7 +129,7 @@ private val MihrabShapes = Shapes(
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(22.dp)
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 @Composable

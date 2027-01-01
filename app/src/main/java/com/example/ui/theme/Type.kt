@@ -20,7 +20,7 @@ val NotoSerifBengaliFamily = FontFamily(
 )
 
 /**
- * Secondary Bangla sans family retained only for dense LED/TV digital boards when desired.
+ * Secondary Bangla sans family retained for dense LED/TV digital boards.
  */
 val NotoSansBengaliFamily = FontFamily(
     Font(R.font.noto_sans_bengali, FontWeight.Normal),
@@ -44,10 +44,11 @@ val PlusJakartaFamily = FontFamily(
 )
 
 /**
- * Quiet Sanctuary 2.0 Typography:
- * - Bangla uses Noto Serif Bengali across headings, ledger totals, cards, body, buttons, and tabs.
- * - Generous line height (1.45x–1.55x) prevents Bangla matra/juktakhor clipping.
- * - Tabular numerals ("tnum") keep financial columns crisp and aligned.
+ * Mihrab Sanctuary 3.0 Typography:
+ * - Bangla: Noto Serif Bengali across headings, forms, body, buttons, and reports.
+ * - English: Plus Jakarta Sans; Arabic: Noto Naskh Arabic.
+ * - Generous line height (1.45x–1.55x) prevents Bangla matra and juktakkhor clipping.
+ * - Tabular numerals ("tnum") keep financial columns and prayer times aligned.
  */
 fun buildMihrabTypography(language: AppLanguage, easyMode: Boolean): Typography {
     val family = when (language) {
@@ -61,8 +62,8 @@ fun buildMihrabTypography(language: AppLanguage, easyMode: Boolean): Typography 
         displayMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Bold,
-            fontSize = (31f * s).sp,
-            lineHeight = (45f * s).sp,
+            fontSize = (32f * s).sp,
+            lineHeight = (46f * s).sp,
             fontFeatureSettings = "tnum"
         ),
         headlineMedium = TextStyle(
@@ -75,51 +76,52 @@ fun buildMihrabTypography(language: AppLanguage, easyMode: Boolean): Typography 
         headlineSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
-            fontSize = (20f * s).sp,
-            lineHeight = (31f * s).sp,
+            fontSize = (21f * s).sp,
+            lineHeight = (32f * s).sp,
             fontFeatureSettings = "tnum"
         ),
         titleLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (18.5f * s).sp,
-            lineHeight = (29f * s).sp
+            lineHeight = (28f * s).sp
         ),
         titleMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (16.5f * s).sp,
-            lineHeight = (26f * s).sp,
+            lineHeight = (25f * s).sp,
             fontFeatureSettings = "tnum"
         ),
         titleSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
-            fontSize = (15f * s).sp,
-            lineHeight = (23f * s).sp
+            fontSize = (15.5f * s).sp,
+            lineHeight = (23.5f * s).sp,
+            fontFeatureSettings = "tnum"
         ),
         bodyLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (16f * s).sp,
-            lineHeight = (25f * s).sp
+            lineHeight = (24.5f * s).sp
         ),
         bodyMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
-            fontSize = (14.5f * s).sp,
+            fontSize = (15f * s).sp,
             lineHeight = (23f * s).sp
         ),
         bodySmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (13.5f * s).sp,
-            lineHeight = (21f * s).sp
+            lineHeight = (20.5f * s).sp
         ),
         labelLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
-            fontSize = (14.5f * s).sp,
+            fontSize = (15f * s).sp,
             lineHeight = (22f * s).sp
         ),
         labelMedium = TextStyle(
@@ -132,7 +134,7 @@ fun buildMihrabTypography(language: AppLanguage, easyMode: Boolean): Typography 
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (12.5f * s).sp,
-            lineHeight = (19f * s).sp
+            lineHeight = (18.5f * s).sp
         )
     )
 }

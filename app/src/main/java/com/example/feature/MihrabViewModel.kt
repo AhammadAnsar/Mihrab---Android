@@ -1026,6 +1026,42 @@ class MihrabViewModel(
         }
     }
 
+    suspend fun getEntryById(entryId: String): JournalEntryEntity? {
+        val s = session.value ?: return null
+        if (!s.has(Permission.VIEW_FINANCE_DETAIL)) return null
+        return withContext(Dispatchers.IO) {
+            container.database.accountingDao().getEntryById(s.mosqueId, entryId)
+        }
+    }
+
+    suspend fun getEntryApprovals(entryId: String): List<ApprovalRecordEntity> {
+        val s = session.value ?: return emptyList()
+        if (!s.has(Permission.VIEW_FINANCE_DETAIL)) return emptyList()
+        return withContext(Dispatchers.IO) {
+            container.database.accountingDao().getApprovalsForEntry(s.mosqueId, entryId)
+        }
+    }
+
+    suspend fun getPersonById(personId: String): PersonEntity? {
+        val s = session.value ?: return null
+        if (!s.has(Permission.VIEW_PEOPLE)) return null
+        return withContext(Dispatchers.IO) {
+            container.database.personDao().getPersonById(s.mosqueId, personId)
+        }
+    }
+
+    fun shiftSelectedPeriod(deltaMonths: Int) {
+        val current = _selectedPeriodYm.value
+        val year = current.substring(0, 4).toIntOrNull() ?: return
+        val month = current.substring(5, 7).toIntOrNull() ?: return
+        val total = year * 12 + (month - 1) + deltaMonths
+        val nextYear = total / 12
+        val nextMonth = (total % 12) + 1
+        if (nextYear in 1900..2100 && nextMonth in 1..12) {
+            _selectedPeriodYm.value = String.format(java.util.Locale.US, "%04d-%02d", nextYear, nextMonth)
+        }
+    }
+
     private fun runAction(block: suspend () -> Unit) {
         viewModelScope.launch {
             _busy.value = activeActions.incrementAndGet() > 0

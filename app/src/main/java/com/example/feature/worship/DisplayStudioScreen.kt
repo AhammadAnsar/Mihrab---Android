@@ -5,6 +5,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,11 +37,15 @@ import com.example.feature.PublicDisplaySnapshot
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalMihrabSemantics
 import com.example.ui.theme.NotoSansBengaliFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
- * Smart Mosque Display Studio: configure 3 distinct offline wall/TV display templates,
- * preview with live approved prayer schedule & notices, persist to Room, and launch fullscreen mode.
+ * Sanctuary 3.0 Smart Mosque TV Display Studio:
+ * - Aspect-correct 16:9 live preview
+ * - Grouped template and clock/notice configuration
+ * - Sticky bottom Save + Launch Fullscreen action bar
  */
 @Composable
 fun DisplayStudioScreen(
@@ -79,36 +84,48 @@ fun DisplayStudioScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             MihrabSubTopBar(
-                title = tr("স্মার্ট মসজিদ ডিসপ্লে স্টুডিও", "Smart Mosque Display Studio"),
+                title = tr("টিভি ডিসপ্লে", "TV Display Studio", "شاشة المسجد"),
                 onBack = onBack
             )
+        },
+        bottomBar = {
+            StickyBottomActionBar {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            vm.saveDisplaySettings(selectedTemplate, use24Hour, useBanglaDigits, noticeDurationSec, darkTheme)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 52.dp)
+                    ) { Text(tr("সংরক্ষণ", "Save", "حفظ")) }
+
+                    PrimaryActionButton(
+                        text = tr("পূর্ণ স্ক্রিনে চালু করুন", "Launch Fullscreen", "تشغيل ملء الشاشة"),
+                        icon = Icons.Outlined.Tv,
+                        loading = busy,
+                        onClick = {
+                            vm.saveDisplaySettings(selectedTemplate, use24Hour, useBanglaDigits, noticeDurationSec, darkTheme) {
+                                onLaunchFullscreen()
+                            }
+                        },
+                        testTag = "launch_fullscreen_display_btn",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     ) { innerPadding ->
-        CenteredResponsiveContainer(maxWidth = 760.dp, modifier = Modifier.padding(innerPadding)) {
+        CenteredResponsiveContainer(maxWidth = 760.dp, modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().testTag("display_studio_list"),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                item(key = "privacy_note") {
-                    SanctuaryCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(
-                                tr(
-                                    "সম্পূর্ণ নিরাপদ পাবলিক ডিসপ্লে: কেবল অনুমোদিত নামাজের সময়সূচি ও পাবলিক নোটিশ দেখানো হয়। কোনো হিসাব, দাতা বা গোপনীয় তথ্য কখনো ডিসপ্লেতে আসে না।",
-                                    "Strictly sanitized public display: shows only approved prayer timetable and public notices. Zero financial, donor, or private records ever touch this mode."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                }
-
-                // Live Scaled Preview Card
+                // Live 16:9 Scaled Preview Card
                 previewSnapshot?.let { snap ->
                     item(key = "live_preview") {
                         SanctuaryCard(contentPadding = PaddingValues(12.dp)) {
@@ -117,23 +134,20 @@ fun DisplayStudioScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(tr("লাইভ পূর্বরূপ", "Live Preview"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                StatusPill(
-                                    text = selectedTemplate.label(lang),
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.primary
-                                )
+                                Text(tr("লাইভ পূর্বরূপ (16:9)", "Live Preview (16:9)", "معاينة حية"), style = MaterialTheme.typography.titleMedium)
+                                StatusPill(text = selectedTemplate.label(lang), tone = StatusTone.NEUTRAL)
                             }
                             Spacer(Modifier.height(10.dp))
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(270.dp)
+                                    .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(14.dp))
                             ) {
                                 PublicDisplayBoardContent(
                                     snapshot = snap,
                                     currentHm = vm.clock.currentTimeHm(snap.zoneId),
+                                    currentDow = vm.clock.currentDayOfWeek(snap.zoneId),
                                     todayLabel = vm.clock.formatDateDisplay(vm.clock.todayIso(snap.zoneId), lang, snap.settings.useBanglaDigits),
                                     activeNoticeIndex = 0,
                                     compactPreview = true,
@@ -144,39 +158,40 @@ fun DisplayStudioScreen(
                     }
                 }
 
-                // Template Selector (3 distinct mosque templates)
+                // Template Selector
                 item(key = "template_selector") {
-                    SanctuaryCard {
-                        Text(tr("১. ডিসপ্লে টেমপ্লেট বাছাই করুন", "1. Choose Display Template"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(10.dp))
-                        DisplayTemplate.entries.forEach { tpl ->
-                            val selected = selectedTemplate == tpl
-                            val subtitle = when (tpl) {
-                                DisplayTemplate.SANCTUARY_BOARD -> tr("শান্ত মিহরাব নকশা — সময়, জামাত ও অনুমোদিত নোটিশ", "Quiet architectural sanctuary layout for prayer & notices")
-                                DisplayTemplate.CHRONICLE_LED -> tr("মসজিদ দেয়াল এলইডি ধাঁচ — দূর থেকে পড়ার মতো স্পষ্ট সংখ্যা", "High-contrast wall LED clock style for distant legibility")
-                                DisplayTemplate.EVENT_FOCUS -> tr("খুতবা, তা'লীম ও জানাজার নোটিশে বিশেষ গুরুত্ব", "Highlights approved mosque notices alongside timetable")
-                            }
-                            Surface(
-                                onClick = { selectedTemplate = tpl },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .defaultMinSize(minHeight = 56.dp)
-                                    .testTag("display_tpl_${tpl.code}")
-                            ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionHeading(title = tr("ডিসপ্লে টেমপ্লেট", "Display Template", "قالب الشاشة"))
+                        SanctuaryGroupPanel {
+                            DisplayTemplate.entries.forEachIndexed { idx, tpl ->
+                                val selected = selectedTemplate == tpl
+                                val subtitle = when (tpl) {
+                                    DisplayTemplate.SANCTUARY_BOARD -> tr("শান্ত মিহরাব নকশা — সময়, জামাত ও নোটিশ", "Quiet sanctuary layout for prayer & notices", "تصميم هادئ للمواقيت والإعلانات")
+                                    DisplayTemplate.CHRONICLE_LED -> tr("দেয়াল এলইডি ধাঁচ — দূর থেকে স্পষ্ট সংখ্যা", "High-contrast wall LED style for distant reading", "نمط شاشة LED عالية التباين")
+                                    DisplayTemplate.EVENT_FOCUS -> tr("খুতবা, তা'লীম ও জানাজার নোটিশে গুরুত্ব", "Highlights approved notices alongside timetable", "يركز على الإعلانات المعتمدة مع المواقيت")
+                                }
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 60.dp)
+                                        .clickable { selectedTemplate = tpl }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("display_tpl_${tpl.code}"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(tpl.label(lang), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text(
+                                            tpl.label(lang),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
                                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = semantics.mutedText)
                                     }
-                                    if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    RadioButton(selected = selected, onClick = { selectedTemplate = tpl })
+                                }
+                                if (idx < DisplayTemplate.entries.lastIndex) {
+                                    HorizontalDivider(thickness = 1.dp, color = semantics.hairline)
                                 }
                             }
                         }
@@ -185,64 +200,79 @@ fun DisplayStudioScreen(
 
                 // Display Options
                 item(key = "display_options") {
-                    SanctuaryCard {
-                        Text(tr("২. সময় ও নোটিশ প্রদর্শন সেটিংস", "2. Clock & Notice Settings"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("২৪-ঘণ্টা ঘড়ি ব্যবহার করুন", "Use 24-Hour Clock"), style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = use24Hour, onCheckedChange = { use24Hour = it })
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("বাংলা সংখ্যা (০১২৩)", "Show Bangla Numerals"), style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = useBanglaDigits, onCheckedChange = { useBanglaDigits = it })
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("অন্ধকার পর্দা (মসজিদের দেয়াল/টিভি উপযোগী)", "Dark Sanctuary Canvas (Wall/TV)"), style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = darkTheme, onCheckedChange = { darkTheme = it })
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(tr("নোটিশ পরিবর্তনের সময়", "Notice Rotation Interval"), style = MaterialTheme.typography.labelLarge)
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(8, 10, 15, 20).forEach { sec ->
-                                FilterChip(
-                                    selected = noticeDurationSec == sec,
-                                    onClick = { noticeDurationSec = sec },
-                                    label = { Text("${MoneyMath.formatDigits(sec.toString(), lang, useBanglaDigits)} ${tr("সে.", "sec")}") },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionHeading(title = tr("প্রদর্শন সেটিংস", "Display Options", "خيارات العرض"))
+                        SanctuaryGroupPanel {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tr("২৪-ঘণ্টা ঘড়ি", "24-Hour Clock", "ساعة 24"), style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = use24Hour, onCheckedChange = { use24Hour = it })
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = semantics.hairline)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tr("বাংলা সংখ্যা (০১২৩)", "Bangla Numerals", "أرقام بنغالية"), style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = useBanglaDigits, onCheckedChange = { useBanglaDigits = it })
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = semantics.hairline)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tr("অন্ধকার পর্দা (দেয়াল/টিভি)", "Dark Wall/TV Canvas", "خلفية داكنة للشاشة"), style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = darkTheme, onCheckedChange = { darkTheme = it })
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = semantics.hairline)
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(tr("নোটিশ পরিবর্তনের সময়", "Notice Rotation", "مدة تبديل الإعلان"), style = MaterialTheme.typography.labelLarge, color = semantics.mutedText)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(8, 10, 15, 20).forEach { sec ->
+                                        FilterChip(
+                                            selected = noticeDurationSec == sec,
+                                            onClick = { noticeDurationSec = sec },
+                                            label = { Text("${MoneyMath.formatDigits(sec.toString(), lang, useBanglaDigits)} ${tr("সে.", "sec", "ث")}") },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Actions: Save & Launch Fullscreen
-                item(key = "launch_actions") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                vm.saveDisplaySettings(selectedTemplate, use24Hour, useBanglaDigits, noticeDurationSec, darkTheme)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.heightIn(min = 52.dp)
-                        ) { Text(tr("সংরক্ষণ", "Save")) }
-
-                        PrimaryActionButton(
-                            text = tr("পূর্ণ স্ক্রিনে চালু করুন", "Launch Fullscreen Display"),
-                            icon = Icons.Outlined.Tv,
-                            loading = busy,
-                            onClick = {
-                                vm.saveDisplaySettings(selectedTemplate, use24Hour, useBanglaDigits, noticeDurationSec, darkTheme) {
-                                    onLaunchFullscreen()
-                                }
-                            },
-                            testTag = "launch_fullscreen_display_btn",
-                            modifier = Modifier.weight(1f)
-                        )
+                // Sanitized Public Display Assurance
+                item(key = "privacy_note") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                tr(
+                                    "পাবলিক ডিসপ্লে সম্পূর্ণ সুরক্ষিত: এখানে কেবল অনুমোদিত নামাজের সময় ও নোটিশ দেখানো হয়। কোনো আর্থিক বা ব্যক্তিগত তথ্য কখনো আসে না।",
+                                    "Strictly sanitized public mode: only approved prayer times and public notices appear. Financial or personal data never enters this screen.",
+                                    "وضع عرض عام آمن: يعرض فقط المواقيت والإعلانات المعتمدة دون أي بيانات مالية أو شخصية."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantics.mutedText
+                            )
+                        }
                     }
                 }
             }
@@ -253,9 +283,9 @@ fun DisplayStudioScreen(
 /**
  * Fullscreen offline Read-Only Digital Mosque Display Board (TV / Wall Tablet Mode).
  * - Consumes ONLY sanitized PublicDisplaySnapshot.
- * - Keeps screen awake cleanly via FLAG_KEEP_SCREEN_ON.
- * - Applies subtle OLED/LCD burn-in shift every 3 minutes.
- * - Secure Exit (P2-17): requires current user password to return to admin shell OR immediate Lock & Exit.
+ * - Keeps screen awake via FLAG_KEEP_SCREEN_ON.
+ * - Respects reduced motion for burn-in shift.
+ * - Secure Exit: password returns to DisplayStudio via backstack, or Lock & Exit locks session.
  */
 @Composable
 fun MosqueDisplayBoardScreen(
@@ -264,6 +294,7 @@ fun MosqueDisplayBoardScreen(
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
+    val reducedMotion = MihrabMotion.rememberReducedMotion()
     val snapshot by vm.publicDisplaySnapshot.collectAsStateWithLifecycle()
 
     var showExitGate by remember { mutableStateOf(false) }
@@ -272,7 +303,6 @@ fun MosqueDisplayBoardScreen(
 
     BackHandler { showExitGate = true }
 
-    // Keep screen awake ONLY while fullscreen display board is active
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -291,6 +321,7 @@ fun MosqueDisplayBoardScreen(
 
     val zone = snap.zoneId
     var currentTime by remember(zone) { mutableStateOf(vm.clock.currentTimeHm(zone)) }
+    var currentDow by remember(zone) { mutableIntStateOf(vm.clock.currentDayOfWeek(zone)) }
     var todayLabel by remember(zone, lang, snap.settings.useBanglaDigits) {
         mutableStateOf(vm.clock.formatDateDisplay(vm.clock.todayIso(zone), lang, snap.settings.useBanglaDigits))
     }
@@ -300,15 +331,18 @@ fun MosqueDisplayBoardScreen(
     LaunchedEffect(zone, lang, snap.settings.useBanglaDigits) {
         while (true) {
             currentTime = vm.clock.currentTimeHm(zone)
+            currentDow = vm.clock.currentDayOfWeek(zone)
             todayLabel = vm.clock.formatDateDisplay(vm.clock.todayIso(zone), lang, snap.settings.useBanglaDigits)
-            delay(15_000L)
+            withContext(Dispatchers.Default) { delay(15_000L) }
         }
     }
 
     LaunchedEffect(snap.approvedNotices.size, snap.settings.noticeDurationSec) {
         if (snap.approvedNotices.size > 1) {
             while (true) {
-                delay(snap.settings.noticeDurationSec.coerceIn(8, 20) * 1000L)
+                withContext(Dispatchers.Default) {
+                    delay(snap.settings.noticeDurationSec.coerceIn(8, 20) * 1000L)
+                }
                 noticeIdx = (noticeIdx + 1) % snap.approvedNotices.size
             }
         } else {
@@ -316,19 +350,23 @@ fun MosqueDisplayBoardScreen(
         }
     }
 
-    // Subtle 2px burn-in pixel shift every 3 minutes
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(180_000L)
-            burnInPhase = (burnInPhase + 1) % 4
+    // Subtle 2px burn-in shift every 3 minutes — disabled when system reduced motion is enabled
+    LaunchedEffect(reducedMotion) {
+        if (!reducedMotion) {
+            while (true) {
+                withContext(Dispatchers.Default) { delay(180_000L) }
+                burnInPhase = (burnInPhase + 1) % 4
+            }
+        } else {
+            burnInPhase = 0
         }
     }
 
-    val shiftOffset = when (burnInPhase) {
+    val shiftOffset = if (reducedMotion) IntOffset.Zero else when (burnInPhase) {
         1 -> IntOffset(2, 0)
         2 -> IntOffset(2, 2)
         3 -> IntOffset(0, 2)
-        else -> IntOffset(0, 0)
+        else -> IntOffset.Zero
     }
 
     Box(
@@ -340,6 +378,7 @@ fun MosqueDisplayBoardScreen(
         PublicDisplayBoardContent(
             snapshot = snap,
             currentHm = currentTime,
+            currentDow = currentDow,
             todayLabel = todayLabel,
             activeNoticeIndex = noticeIdx,
             compactPreview = false,
@@ -351,63 +390,91 @@ fun MosqueDisplayBoardScreen(
         )
     }
 
-    // P2-17 Secure Exit Gate: never drops directly into an unlocked admin screen without verification
     if (showExitGate) {
-        AlertDialog(
-            onDismissRequest = { showExitGate = false },
-            title = { Text(tr("ডিসপ্লে বোর্ড থেকে প্রস্থান", "Exit Mosque Display Board")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        tr(
-                            "অ্যাডমিন প্যানেলে ফিরে যেতে আপনার পাসওয়ার্ড দিন, অথবা সরাসরি লক করে প্রস্থান করুন।",
-                            "Verify your password to return to the admin shell, or Lock & Exit immediately."
-                        ),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    InlineErrorBanner(exitError)
-                    OutlinedTextField(
-                        value = exitPassword,
-                        onValueChange = { exitPassword = it; exitError = null },
-                        label = { Text(tr("আপনার পাসওয়ার্ড", "Your Password")) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("display_exit_password_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        var showExitPassword by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.65f))
+                .imePadding()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            SanctuaryCard(
+                modifier = Modifier.widthIn(max = 440.dp),
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Text(
+                    text = tr("ডিসপ্লে বোর্ড থেকে প্রস্থান", "Exit Mosque Display Board", "الخروج من شاشة العرض"),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = tr(
+                        "ডিসপ্লে স্টুডিওতে ফিরে যেতে পাসওয়ার্ড দিন, অথবা সরাসরি অ্যাপ লক করে বের হন।",
+                        "Verify your password to return to Display Studio, or Lock & Exit immediately.",
+                        "أدخل كلمة المرور للعودة أو اقفل التطبيق."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalMihrabSemantics.current.mutedText
+                )
+                Spacer(Modifier.height(12.dp))
+                InlineErrorBanner(exitError)
+                if (!exitError.isNullOrBlank()) Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = exitPassword,
+                    onValueChange = { exitPassword = it; exitError = null },
+                    label = { Text(tr("আপনার পাসওয়ার্ড", "Your Password", "كلمة المرور")) },
+                    visualTransformation = if (showExitPassword) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showExitPassword = !showExitPassword }) {
+                            Icon(
+                                imageVector = if (showExitPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = tr("পাসওয়ার্ড দেখান/লুকান", "Toggle password visibility")
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("display_exit_password_input")
+                )
+                Spacer(Modifier.height(14.dp))
+                PrimaryActionButton(
+                    text = tr("যাচাই করে ফিরে যান", "Verify & Return", "تحقق ورجوع"),
+                    enabled = exitPassword.isNotBlank(),
+                    testTag = "display_verify_exit_btn",
+                    onClick = {
+                        vm.verifyCurrentUserPassword(exitPassword) { ok ->
+                            if (ok) {
+                                showExitGate = false
+                                exitPassword = ""
+                                onExitToAdmin()
+                            } else {
+                                exitError = trStatic(lang, "পাসওয়ার্ড সঠিক নয়", "Incorrect password", "كلمة المرور غير صحيحة")
+                            }
+                        }
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
                         onClick = {
                             showExitGate = false
                             vm.lockApp()
                             onExitToAdmin()
                         },
-                        modifier = Modifier.testTag("display_lock_and_exit_btn")
-                    ) { Text(tr("লক করে বের হন", "Lock & Exit")) }
-
-                    Button(
-                        enabled = exitPassword.isNotBlank(),
-                        onClick = {
-                            vm.verifyCurrentUserPassword(exitPassword) { ok ->
-                                if (ok) {
-                                    showExitGate = false
-                                    exitPassword = ""
-                                    onExitToAdmin()
-                                } else {
-                                    exitError = trStatic(lang, "পাসওয়ার্ড সঠিক নয়", "Incorrect password")
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("display_verify_exit_btn")
-                    ) { Text(tr("ফিরে যান", "Return")) }
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("display_lock_and_exit_btn")
+                    ) { Text(tr("লক ও প্রস্থান", "Lock & Exit", "قفل وخروج")) }
+                    TextButton(
+                        onClick = { showExitGate = false },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text(tr("থাকুন", "Stay", "بقاء")) }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExitGate = false }) { Text(tr("বাতিল", "Stay")) }
             }
-        )
+        }
     }
 }
 
@@ -415,6 +482,7 @@ fun MosqueDisplayBoardScreen(
 private fun PublicDisplayBoardContent(
     snapshot: PublicDisplaySnapshot,
     currentHm: String,
+    currentDow: Int,
     todayLabel: String,
     activeNoticeIndex: Int,
     compactPreview: Boolean,
@@ -424,12 +492,15 @@ private fun PublicDisplayBoardContent(
     val cfg = snapshot.settings
     val tpl = DisplayTemplate.fromCode(cfg.templateCode)
     val scheduleMap = remember(snapshot.prayerSchedules) { snapshot.prayerSchedules.associateBy { it.prayerCode } }
+    val nextPrayer = remember(snapshot.prayerSchedules, currentHm, currentDow) {
+        NextPrayerCalculator.resolveNextPrayer(snapshot.prayerSchedules, currentHm, currentDow)
+    }
     val activeNotice = snapshot.approvedNotices.getOrNull(activeNoticeIndex.coerceAtLeast(0))
 
     val formattedNow = MoneyMath.formatTimeDisplay(currentHm, cfg.use24Hour, lang, cfg.useBanglaDigits)
-    val pad = if (compactPreview) 12.dp else 24.dp
+    val pad = if (compactPreview) 10.dp else 24.dp
 
-    // Distinct palette per template & polarity
+    // Distinct palette per template & polarity (dedicated high-contrast signage surface)
     val bgColor: Color
     val surfaceColor: Color
     val primaryText: Color
@@ -448,36 +519,36 @@ private fun PublicDisplayBoardContent(
         }
         DisplayTemplate.EVENT_FOCUS -> {
             if (cfg.darkTheme) {
-                bgColor = Color(0xFF132220)
-                surfaceColor = Color(0xFF1C322E)
+                bgColor = Color(0xFF10241E)
+                surfaceColor = Color(0xFF18362E)
                 primaryText = Color(0xFFF6F4EE)
                 mutedText = Color(0xFFB3C4BC)
-                accentColor = Color(0xFFD6BA7E)
-                timeTextColor = Color(0xFFD6BA7E)
+                accentColor = Color(0xFFD7BA7E)
+                timeTextColor = Color(0xFFD7BA7E)
             } else {
-                bgColor = Color(0xFFF7F5ED)
+                bgColor = Color(0xFFF6F4EE)
                 surfaceColor = Color(0xFFFFFFFF)
-                primaryText = Color(0xFF162520)
-                mutedText = Color(0xFF56665F)
-                accentColor = Color(0xFF9D783C)
-                timeTextColor = Color(0xFF155A46)
+                primaryText = Color(0xFF182725)
+                mutedText = Color(0xFF53645B)
+                accentColor = Color(0xFF785A2C)
+                timeTextColor = Color(0xFF103B35)
             }
         }
         DisplayTemplate.SANCTUARY_BOARD -> {
             if (cfg.darkTheme) {
-                bgColor = Color(0xFF0E241E)
-                surfaceColor = Color(0xFF16352D)
+                bgColor = Color(0xFF103B35)
+                surfaceColor = Color(0xFF164A42)
                 primaryText = Color(0xFFF6F4EE)
-                mutedText = Color(0xFFAEC0B7)
-                accentColor = Color(0xFFD3BA82)
-                timeTextColor = Color(0xFF9CE0BC)
+                mutedText = Color(0xFFC2D4CC)
+                accentColor = Color(0xFFD7BA7E)
+                timeTextColor = Color(0xFF8FD5BB)
             } else {
-                bgColor = Color(0xFFF6F3E8)
+                bgColor = Color(0xFFF6F4EE)
                 surfaceColor = Color(0xFFFFFFFF)
-                primaryText = Color(0xFF152620)
-                mutedText = Color(0xFF52635B)
-                accentColor = Color(0xFF9D783C)
-                timeTextColor = Color(0xFF155A46)
+                primaryText = Color(0xFF182725)
+                mutedText = Color(0xFF53645B)
+                accentColor = Color(0xFF785A2C)
+                timeTextColor = Color(0xFF103B35)
             }
         }
     }
@@ -489,13 +560,13 @@ private fun PublicDisplayBoardContent(
             .let { if (!compactPreview) it.windowInsetsPadding(WindowInsets.safeDrawing) else it }
             .padding(pad)
     ) {
-        val isLandscape = maxWidth > maxHeight && !compactPreview
+        val isLandscape = maxWidth > maxHeight
 
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Header: Mosque Identity + Clock (in Landscape / Event Focus) + Exit
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -509,7 +580,7 @@ private fun PublicDisplayBoardContent(
                     MosqueLogoAvatar(
                         logoPath = snapshot.logoPath,
                         contentDescription = snapshot.mosqueNameBn,
-                        size = if (compactPreview) 32.dp else 48.dp,
+                        size = if (compactPreview) 28.dp else 46.dp,
                         containerColor = surfaceColor,
                         borderColor = accentColor.copy(alpha = 0.45f),
                         archColor = primaryText,
@@ -517,9 +588,9 @@ private fun PublicDisplayBoardContent(
                     )
                     Column {
                         Text(
-                            text = if (lang == AppLanguage.ENGLISH) snapshot.mosqueNameEn else snapshot.mosqueNameBn,
+                            text = localizedMosqueName(snapshot.mosqueNameBn, snapshot.mosqueNameEn, lang),
                             color = primaryText,
-                            fontSize = if (compactPreview) 13.sp else 24.sp,
+                            fontSize = if (compactPreview) 11.sp else 24.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -527,7 +598,7 @@ private fun PublicDisplayBoardContent(
                         Text(
                             text = listOf(todayLabel, snapshot.locality).filter { it.isNotBlank() }.joinToString(" • "),
                             color = mutedText,
-                            fontSize = if (compactPreview) 10.sp else 14.sp,
+                            fontSize = if (compactPreview) 9.sp else 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -542,45 +613,42 @@ private fun PublicDisplayBoardContent(
                     ) {
                         Icon(Icons.Outlined.Lock, contentDescription = tr("বন্ধ করুন", "Exit Display"), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(tr("বের হন", "Exit"))
+                        Text(tr("বের হন", "Exit", "خروج"))
                     }
                 }
             }
 
             if (tpl == DisplayTemplate.EVENT_FOCUS) {
-                // EVENT_FOCUS emphasizes approved mosque notice + compact clock & prayer strip
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = if (compactPreview) 6.dp else 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = if (compactPreview) 4.dp else 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = formattedNow,
-                        color = accentColor,
-                        fontSize = if (compactPreview) 22.sp else 44.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = tr("মসজিদ ঘোষণা ও সময়সূচি", "Mosque Notice & Schedule"),
-                        color = mutedText,
-                        fontSize = if (compactPreview) 10.sp else 16.sp
-                    )
+                    Text(formattedNow, color = accentColor, fontSize = if (compactPreview) 18.sp else 44.sp, fontWeight = FontWeight.Bold)
+                    if (nextPrayer != null) {
+                        Text(
+                            "${tr("পরবর্তী", "Next")}: ${nextPrayer.prayerCode.label(lang)} ${MoneyMath.formatTimeDisplay(nextPrayer.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}",
+                            color = timeTextColor,
+                            fontSize = if (compactPreview) 10.sp else 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 Surface(
                     color = surfaceColor,
-                    shape = RoundedCornerShape(if (compactPreview) 10.dp else 18.dp),
+                    shape = RoundedCornerShape(if (compactPreview) 8.dp else 16.dp),
                     border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                 ) {
                     Column(
-                        modifier = Modifier.padding(if (compactPreview) 10.dp else 22.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (compactPreview) 4.dp else 10.dp)
+                        modifier = Modifier.padding(if (compactPreview) 8.dp else 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (compactPreview) 2.dp else 8.dp)
                     ) {
                         Text(
-                            text = activeNotice?.title ?: tr("কোনো অনুমোদিত নোটিশ প্রকাশিত নেই", "No active public notice published"),
+                            text = activeNotice?.title ?: tr("কোনো অনুমোদিত নোটিশ প্রকাশিত নেই", "No active public notice", "لا توجد إعلانات"),
                             color = accentColor,
-                            fontSize = if (compactPreview) 13.sp else 26.sp,
+                            fontSize = if (compactPreview) 11.sp else 26.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -589,7 +657,7 @@ private fun PublicDisplayBoardContent(
                             Text(
                                 text = activeNotice.body,
                                 color = primaryText,
-                                fontSize = if (compactPreview) 10.sp else 18.sp,
+                                fontSize = if (compactPreview) 9.sp else 18.sp,
                                 maxLines = if (compactPreview) 2 else 5,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -597,25 +665,25 @@ private fun PublicDisplayBoardContent(
                     }
                 }
 
-                Spacer(Modifier.height(if (compactPreview) 6.dp else 12.dp))
-                // Compact timetable strip
+                Spacer(Modifier.height(if (compactPreview) 4.dp else 10.dp))
                 Surface(
-                    color = surfaceColor.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(if (compactPreview) 10.dp else 14.dp),
+                    color = surfaceColor.copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(if (compactPreview) 8.dp else 14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compactPreview) 6.dp else 14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (compactPreview) 4.dp else 12.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         PrayerCode.entries.take(6).forEach { pCode ->
                             val row = scheduleMap[pCode.code]
+                            val isNext = nextPrayer?.prayerCode == pCode && !nextPrayer.isTomorrow
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(pCode.label(lang), color = mutedText, fontSize = if (compactPreview) 9.sp else 14.sp)
+                                Text(pCode.label(lang), color = if (isNext) accentColor else mutedText, fontSize = if (compactPreview) 8.sp else 14.sp)
                                 Text(
                                     text = row?.let { MoneyMath.formatTimeDisplay(it.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits) } ?: "—",
-                                    color = timeTextColor,
-                                    fontSize = if (compactPreview) 10.sp else 16.sp,
+                                    color = if (isNext) accentColor else timeTextColor,
+                                    fontSize = if (compactPreview) 9.sp else 16.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -623,36 +691,43 @@ private fun PublicDisplayBoardContent(
                     }
                 }
             } else {
-                // SANCTUARY_BOARD & CHRONICLE_LED (Adaptive Portrait or Landscape split)
                 val clockFont = if (tpl == DisplayTemplate.CHRONICLE_LED) NotoSansBengaliFamily else null
 
                 if (isLandscape) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = if (compactPreview) 4.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactPreview) 10.dp else 20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(
                             modifier = Modifier.weight(0.42f),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(if (compactPreview) 4.dp else 12.dp)
                         ) {
                             Text(
                                 text = formattedNow,
                                 color = accentColor,
-                                fontSize = 54.sp,
+                                fontSize = if (compactPreview) 20.sp else 54.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = clockFont
                             )
+                            if (nextPrayer != null) {
+                                Text(
+                                    text = "${tr("পরবর্তী", "Next")}: ${nextPrayer.prayerCode.label(lang)}",
+                                    color = timeTextColor,
+                                    fontSize = if (compactPreview) 9.sp else 18.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             if (activeNotice != null) {
                                 Surface(
                                     color = surfaceColor,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(if (compactPreview) 8.dp else 14.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Text(activeNotice.title, color = accentColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                                        if (activeNotice.body.isNotBlank()) {
+                                    Column(Modifier.padding(if (compactPreview) 6.dp else 14.dp)) {
+                                        Text(activeNotice.title, color = accentColor, fontSize = if (compactPreview) 9.sp else 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (!compactPreview && activeNotice.body.isNotBlank()) {
                                             Text(activeNotice.body, color = primaryText, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
@@ -661,22 +736,46 @@ private fun PublicDisplayBoardContent(
                         }
                         Surface(
                             color = surfaceColor,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(if (compactPreview) 10.dp else 18.dp),
                             border = if (tpl == DisplayTemplate.CHRONICLE_LED) BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)) else null,
                             modifier = Modifier.weight(0.58f)
                         ) {
-                            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PrayerCode.entries.forEach { pCode ->
+                            Column(
+                                modifier = Modifier.padding(if (compactPreview) 8.dp else 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (compactPreview) 2.dp else 8.dp)
+                            ) {
+                                val slots = if (compactPreview) PrayerCode.entries.take(5) else PrayerCode.entries
+                                slots.forEach { pCode ->
                                     val row = scheduleMap[pCode.code]
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(pCode.label(lang), color = primaryText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                                    val isNext = nextPrayer?.prayerCode == pCode && !nextPrayer.isTomorrow
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (isNext) accentColor.copy(alpha = 0.16f) else Color.Transparent,
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = if (compactPreview) 4.dp else 8.dp, vertical = if (compactPreview) 1.dp else 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            pCode.label(lang),
+                                            color = if (isNext) accentColor else primaryText,
+                                            fontSize = if (compactPreview) 9.sp else 20.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                         Text(
                                             text = if (row != null) {
-                                                "${tr("আজান", "Adhan")} ${MoneyMath.formatTimeDisplay(row.adhanTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}  |  " +
-                                                    "${tr("জামাত", "Jamaat")} ${MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}"
+                                                if (compactPreview) {
+                                                    MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)
+                                                } else {
+                                                    "${tr("আজান", "Adhan")} ${MoneyMath.formatTimeDisplay(row.adhanTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}  |  " +
+                                                        "${tr("জামাত", "Jamaat")} ${MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}"
+                                                }
                                             } else "—",
-                                            color = timeTextColor,
-                                            fontSize = 18.sp,
+                                            color = if (isNext) accentColor else timeTextColor,
+                                            fontSize = if (compactPreview) 9.sp else 18.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             fontFamily = clockFont
                                         )
@@ -686,55 +785,35 @@ private fun PublicDisplayBoardContent(
                         }
                     }
                 } else {
-                    // Portrait / Compact Preview
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = formattedNow,
-                            color = accentColor,
-                            fontSize = if (compactPreview) 24.sp else 48.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = clockFont
-                        )
+                    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(formattedNow, color = accentColor, fontSize = 48.sp, fontWeight = FontWeight.Bold, fontFamily = clockFont)
                     }
-
                     Surface(
                         color = surfaceColor,
-                        shape = RoundedCornerShape(if (compactPreview) 10.dp else 18.dp),
+                        shape = RoundedCornerShape(18.dp),
                         border = if (tpl == DisplayTemplate.CHRONICLE_LED) BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)) else null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(if (compactPreview) 10.dp else 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (compactPreview) 3.dp else 10.dp)
-                        ) {
-                            val listToShow = if (compactPreview) PrayerCode.entries.take(5) else PrayerCode.entries
-                            listToShow.forEach { pCode ->
+                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PrayerCode.entries.forEach { pCode ->
                                 val row = scheduleMap[pCode.code]
+                                val isNext = nextPrayer?.prayerCode == pCode && !nextPrayer.isTomorrow
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isNext) accentColor.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = pCode.label(lang),
-                                        color = primaryText,
-                                        fontSize = if (compactPreview) 11.sp else 20.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Text(pCode.label(lang), color = if (isNext) accentColor else primaryText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
                                         text = if (row != null) {
-                                            if (compactPreview) {
-                                                MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)
-                                            } else {
-                                                "${tr("আজান", "Adhan")} ${MoneyMath.formatTimeDisplay(row.adhanTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}  |  " +
-                                                    "${tr("জামাত", "Jamaat")} ${MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}"
-                                            }
+                                            "${tr("আজান", "Adhan")} ${MoneyMath.formatTimeDisplay(row.adhanTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}  |  " +
+                                                "${tr("জামাত", "Jamaat")} ${MoneyMath.formatTimeDisplay(row.jamaatTime, cfg.use24Hour, lang, cfg.useBanglaDigits)}"
                                         } else "—",
-                                        color = timeTextColor,
-                                        fontSize = if (compactPreview) 11.sp else 18.sp,
+                                        color = if (isNext) accentColor else timeTextColor,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         fontFamily = clockFont
                                     )
@@ -742,33 +821,17 @@ private fun PublicDisplayBoardContent(
                             }
                         }
                     }
-
                     if (activeNotice != null) {
-                        Surface(
-                            color = surfaceColor,
-                            shape = RoundedCornerShape(if (compactPreview) 8.dp else 14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(if (compactPreview) 8.dp else 16.dp)) {
-                                Text(
-                                    text = activeNotice.title,
-                                    color = accentColor,
-                                    fontSize = if (compactPreview) 11.sp else 18.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!compactPreview && activeNotice.body.isNotBlank()) {
+                        Surface(color = surfaceColor, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(activeNotice.title, color = accentColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (activeNotice.body.isNotBlank()) {
                                     Text(activeNotice.body, color = primaryText, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
-                    } else if (!compactPreview) {
-                        Text(
-                            tr("অনুমোদিত অফলাইন মসজিদ ডিসপ্লে বোর্ড", "Approved Offline Mosque Display Board"),
-                            color = mutedText,
-                            fontSize = 13.sp
-                        )
+                    } else {
+                        Text(tr("অনুমোদিত অফলাইন মসজিদ ডিসপ্লে বোর্ড", "Approved Offline Mosque Display Board"), color = mutedText, fontSize = 13.sp)
                     }
                 }
             }
